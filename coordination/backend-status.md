@@ -64,7 +64,9 @@ backend/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port
 - **Data provenance UI:** Always inspect `record_type` (`observation` | `forecast` | `model_estimate` | `demo`), `quality_status`, `source`, `valid_time`, `retrieved_at`, and `limitations`. When `record_type === "demo"` or `quality_status === "demo"`, display `DEMO — NOT LIVE DATA`. When `value === null`, display unavailable/unknown (never `0`).
 
 ## 10. Deployment Status
-- **Local only.** Not deployed to external hosting (requires coordinator/user approval per project rules).
+- **Render Production Live (Guest + Live CAMS):**
+  - Backend: `https://airwise-api-ixcr.onrender.com` (`/api/v1/health` `200`, all 6 endpoints `200`, CORS allowing `https://airwise-web.onrender.com`).
+  - Frontend: `https://airwise-web.onrender.com` (`200`, wired to `https://airwise-api-ixcr.onrender.com`).
 
 ## 11. Final Integration-Readiness Audit (2026-11-29)
 

@@ -15,10 +15,10 @@
 | 3. Frontend build, typecheck & tests | COMPLETE AND VERIFIED | `npm run typecheck` (exit `0`), `npm test` (`2 files, 12 passed`), `npm run build` (`3.02s`), bundle secret scan clean. |
 | 4. Backend implementation & pytest | COMPLETE AND VERIFIED | `backend/.venv/bin/pytest backend/tests -c backend/pyproject.toml -v` (`21 passed, 2 warnings`); OpenAPI parity, live CAMS, demo/stale/`503` fallbacks, guardrails, CORS, `RS256` + `ES256` JWT tests. |
 | 5. Local full-stack E2E integration | COMPLETE AND VERIFIED | Uvicorn + Vite preview verified across all 6 endpoints, CORS preflight/blocking, live Open-Meteo CAMS, and live Supabase JWKS (`ES256`). |
-| 6. GitHub private repository & CI | COMPLETE AND VERIFIED | `.github/workflows/ci.yml` added; pre-push size (`0.46 MB`) & secret scan clean; private repo `https://github.com/hrakashchauhan/airwise-challenge6` created and pushed (`main`, commit `853839d`); GitHub Actions `AIRWISE CI` run `46272325719` completed with `success`. |
-| 7. Render Blueprint (`render.yaml`) | COMPLETE AND VERIFIED (config) / BLOCKED BY EXTERNAL ACCESS (live deploy) | Single Blueprint defines BOTH `airwise-api` (FastAPI) and `airwise-web` (Vite static site). Requires user to connect `airwise-challenge6` in Render Dashboard. |
+| 6. GitHub private repository & CI | COMPLETE AND VERIFIED | `.github/workflows/ci.yml` added; pre-push size (`0.46 MB`) & secret scan clean; private repo `https://github.com/hrakashchauhan/airwise-challenge6` created and pushed (`main`, commit `b381609`); GitHub Actions `AIRWISE CI` run `46274079927` completed with `success`. |
+| 7. Render Blueprint (`render.yaml`) | COMPLETE AND VERIFIED | Both services live on Render: Frontend `https://airwise-web.onrender.com` (`HTTP 200`, JS bundle `/assets/index-Cyjj-Ztb.js` wired to `https://airwise-api-ixcr.onrender.com`) and Backend `https://airwise-api-ixcr.onrender.com` (`HTTP 200` on all 6 endpoints, CORS verified allowing `https://airwise-web.onrender.com` and rejecting `https://evil.example`). |
 | 8. Supabase 5-table migration & 2-user RLS | IMPLEMENTED BUT NOT VERIFIED / AWAITING APPROVAL | Streamlined `supabase/migrations/20261129000001_identity_history_schema.sql` to strictly the 5 implemented tables (`profiles`, `user_preferences`, `air_check_history`, `plan_history`, `action_history`) with `auth.uid()` RLS policies. Not yet applied to `xvwmvolauhtfslylvfmc`. |
-| 9. Production registration, SMTP & E2E | NOT IMPLEMENTED (prod verification pending) | Awaits Render deployment + Supabase migration approval + custom SMTP + Redirect URLs + `backend/scripts/verify_live_rls.py`. |
+| 9. Production registration, SMTP & E2E | IMPLEMENTED BUT NOT VERIFIED | Guest mode, live CAMS forecast, daily plan, indoor guidance, assistant guardrails, and CORS verified live on Render (`PROD_E2E_PASS`). Account registration, SMTP, and 2-user RLS await Step 8 approval + `VITE_SUPABASE_PUBLISHABLE_KEY` in `airwise-web`. |
 | 10. User Connection Guide | COMPLETE AND VERIFIED | Step-by-step instructions documented in `coordination/USER_CONNECTION_GUIDE.md`. |
 
 ---
@@ -32,4 +32,7 @@
 ---
 
 ## 3. Next Single User Action
-Follow **Step 3** in `coordination/USER_CONNECTION_GUIDE.md`: connect `hrakashchauhan/airwise-challenge6` at `https://dashboard.render.com/blueprints` to deploy `airwise-api` and `airwise-web`, then share the resulting two `.onrender.com` URLs so we can verify production health, CORS, and proceed to Supabase migration approval and live E2E testing.
+To enable real user registration, login, and cloud history (guest mode + live CAMS forecast are already live at `https://airwise-web.onrender.com`):
+1. Review and approve/run `supabase/migrations/20261129000001_identity_history_schema.sql` in **Supabase SQL Editor** (`https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/sql/new`).
+2. Add `https://airwise-web.onrender.com` and `http://localhost:5173` under **Authentication → URL Configuration** (`https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/auth/url-configuration`).
+3. Set `VITE_SUPABASE_PUBLISHABLE_KEY` on **`airwise-web` → Environment** in Render and trigger **Manual Deploy → Clear build cache & deploy**.
