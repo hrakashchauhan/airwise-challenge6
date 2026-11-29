@@ -208,4 +208,16 @@ describe('AIRWISE guest experience', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Ask$/ }));
     expect(await screen.findByText(/CAMS Global indicates elevated PM2\.5/)).toBeInTheDocument();
   });
+
+  it('never reports connected when /api/v1/health fails', async () => {
+    vi.stubEnv('VITE_DATA_MODE', 'live');
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { code: 'DOWN', message: 'Unavailable' } }), { status: 503 })),
+    );
+    render(<App />);
+    expect(await screen.findByText('AIRWISE API unavailable')).toBeInTheDocument();
+    expect(screen.queryByText(/API connected/)).not.toBeInTheDocument();
+  });
 });

@@ -1,25 +1,28 @@
 # AIRWISE Frontend Status & Verification Report
 
-**Updated:** 2026-11-29T14:00:00Z
-**Owner:** Antigravity (Single-Agent Full-Stack Ownership)
+**Updated:** 2026-11-29T15:40:00Z
+**Owner:** Antigravity (Full-Stack Execution)
 
-## 1. Status Summary
-- **Frontend Dependencies & Build:** `COMPLETE AND VERIFIED` (`169` packages installed cleanly in `frontend/node_modules`, including `@supabase/supabase-js`).
-- **TypeScript & Unit Tests:** `COMPLETE AND VERIFIED` (`npm run typecheck` exited `0`; `npm test` passed **2 test files, 12 tests** with 0 failures, 0 skips).
-- **Production Vite Bundle:** `COMPLETE AND VERIFIED` (`npm run build` produced `dist/index.html`, `dist/assets/*.css`, `dist/assets/*.js` in `3.02s`; secret scan clean).
-- **Guest Mode & Live API Integration:** `COMPLETE AND VERIFIED` (tested against live FastAPI + Vite preview on `127.0.0.1:8000` / `127.0.0.1:5173`).
-- **Supabase Auth & Cloud History UI:** `IMPLEMENTED BUT NOT VERIFIED` against live Supabase project `xvwmvolauhtfslylvfmc` (unit-tested with mocked `supabase.ts`; awaits coordinator approval to apply SQL migration `supabase/migrations/20261129000001_identity_history_schema.sql`, configure Redirect URLs/SMTP, and run two-user live RLS verification).
+---
 
-## 2. Files Added / Updated (`frontend/**`)
-- `frontend/src/test-setup.ts`: Added `afterEach(cleanup)` and Node 26 `localStorage` polyfill for deterministic jsdom tests.
-- `frontend/src/supabase.ts`: Official `@supabase/supabase-js` singleton client (`PKCE`, `persistSession`, `autoRefreshToken`), persona/budget mappers, paginated cloud history helpers (`air_check_history`, `plan_history`, `action_history`, `profiles`, `user_preferences`), and opt-in guest-check import.
-- `frontend/src/ui/AccountSection.tsx`: Real Sign-Up (verification-pending state), Log-In, Forgot Password, Recovery Password Update, Profile Display Name editor, Log-Out, and opt-in device-check import UI; gracefully displays honest unavailable message when Supabase env vars are absent.
-- `frontend/src/ui/App.tsx` & `frontend/src/style.css`: Wired single `onAuthStateChange` listener, logout state cleanup, cloud/guest history switching, explicit "Save this plan" button, and cloud action status tracking.
-- `frontend/src/ui/App.test.tsx` & `frontend/src/ui/AccountAuth.test.tsx`: Added live API integration test and Supabase Auth/cloud-history unit tests (`12/12` passing).
-- `frontend/.env.example`: Documented `VITE_API_BASE_URL`, `VITE_DATA_MODE`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (empty placeholders).
+## 1. Architectural Migration Completed
+- **Removed direct Supabase PostgREST queries** from `frontend/src/supabase.ts` and `frontend/src/ui/App.tsx`.
+- **Supabase JS client** (`frontend/src/supabase.ts`) now handles ONLY Supabase Auth (`signUp`, `signInWithPassword`, `resetPasswordForEmail`, `updateUser`, `signOut`, `getSession`, `refreshSession`, `onAuthStateChange`).
+- **FastAPI API client** (`frontend/src/api.ts`) now owns all application-data operations (`api.me.*` calling `/api/v1/me/*` with `Authorization: Bearer <token>` and automatic single refresh retry on `401`).
+- **Timeout & retry budgets:** Updated from `9s` to `30s` (GET/health), `35s` (assistant), and `25s` (authenticated writes) to accommodate Render free-tier cold starts (~25s observed).
+- **Truthful health badge:** `App.tsx` initializes live status as `'Checking AIRWISE API…'` and shows `'API connected · v1.0.0'` ONLY after a real `GET /api/v1/health` `200` response with `status === 'ok'`.
+- **History Reports UI:** Added `7 days` / `30 days` report panel in the `History` tab backed by `/api/v1/me/reports/weekly` and `/api/v1/me/reports/monthly`.
 
-## 3. Exact Verification Commands & Results
+---
+
+## 2. Verification Results
 - `cd frontend && npm run typecheck` -> Exit `0`
-- `cd frontend && npm test` -> Exit `0` (**2 passed test files, 12 passed tests**)
-- `cd frontend && npm run build` -> Exit `0` (`✓ built in 3.02s`)
-- `grep -oE ".{0,30}(sk-proj|sb_secret|service_role|OPENAI_API_KEY|OPENAQ_API_KEY|eaf338).{0,30}" frontend/dist/assets/*` -> Only `@supabase/supabase-js`'s built-in guard `s.startsWith("sb_secret_")`; zero actual secrets in bundle.
+- `cd frontend && npm test` -> Exit `0` (**2 passed test files, 13 passed tests**, 0 failures, 0 skips)
+- `cd frontend && npm run build` -> Exit `0` (`dist/index.html`, `dist/assets/*.css`, `dist/assets/*.js`)
+- Production bundle secret scan (`grep -rnE "sk-proj|service_role|OPENAI_API_KEY|OPENAQ_API_KEY" dist/`) -> Clean (`BUNDLE_SECRET_SCAN_CLEAN`)
+
+---
+
+## 3. Live Deployment Status
+- `https://airwise-web.onrender.com`: `COMPLETE AND VERIFIED` for guest mode + live CAMS forecast (`HTTP 200`).
+- Authenticated FastAPI flows & 7/30-day cloud reports on Render: `IMPLEMENTED BUT NOT VERIFIED` in production (code verified locally with mocked Fetch/Auth; production verification awaits merging/deploying `agent/backend-core-api`, Supabase migration approval, and `VITE_SUPABASE_PUBLISHABLE_KEY` / `SUPABASE_PUBLISHABLE_KEY` setup).

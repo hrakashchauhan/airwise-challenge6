@@ -49,11 +49,22 @@ class Settings(BaseSettings):
     supabase_jwt_issuer: str | None = Field(default=None)
     supabase_jwks_url: str | None = Field(default=None)
 
-    # Reliability, rate limits, and cache limits
+    # Reliability, rate limits, proxy trust, and cache limits
     upstream_timeout_seconds: float = Field(default=10.0, gt=0.1, le=60.0)
     upstream_max_retries: int = Field(default=2, ge=0, le=3)
     upstream_retry_base_delay_seconds: float = Field(default=0.25, ge=0.0, le=5.0)
     max_chat_requests_per_minute: int = Field(default=8, ge=1, le=120)
+    max_global_chat_requests_per_minute: int = Field(default=60, ge=1, le=2000)
+    max_chat_requests_per_user_per_day: int = Field(default=50, ge=1, le=1000)
+    max_guest_ai_requests_per_day: int = Field(default=10, ge=1, le=200)
+    openai_max_output_tokens: int = Field(default=600, ge=150, le=2000)
+    openai_timeout_seconds: float = Field(default=15.0, gt=1.0, le=60.0)
+    openai_max_retries: int = Field(default=1, ge=0, le=2)
+    trust_proxy_headers: bool = Field(default=False)
+    trusted_proxy_cidrs: str = Field(
+        default="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1/32,::1/128"
+    )
+    max_history_page_size: int = Field(default=50, ge=1, le=100)
     max_request_body_bytes: int = Field(default=65536, ge=1024, le=1048576)
     log_level: str = Field(default="INFO")
     cache_fresh_ttl_seconds: int = Field(default=900, ge=1, le=86400)
@@ -79,6 +90,12 @@ class Settings(BaseSettings):
         issuer = (self.supabase_jwt_issuer or "").strip()
         url = (self.supabase_url or "").strip()
         return bool(jwks and (issuer or url))
+
+    def is_supabase_db_configured(self) -> bool:
+        """Return True when Supabase Auth verification and Data API settings are configured."""
+        url = (self.supabase_url or "").strip()
+        pub_key = (self.supabase_publishable_key or "").strip()
+        return bool(self.is_supabase_auth_configured() and url and pub_key)
 
 
 @lru_cache

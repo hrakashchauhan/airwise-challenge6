@@ -4,9 +4,11 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r backend/requirements.txt
-    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1
     healthCheckPath: /api/v1/health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
       - key: APP_ENV
         value: production
       - key: AIRWISE_DATA_MODE
@@ -15,8 +17,20 @@ services:
         value: "true"
       - key: AIRWISE_DEMO_FALLBACK_ON_ERROR
         value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: MAX_CHAT_REQUESTS_PER_USER_PER_DAY
+        value: "50"
+      - key: MAX_GLOBAL_CHAT_REQUESTS_PER_MINUTE
+        value: "60"
+      - key: OPENAI_MAX_OUTPUT_TOKENS
+        value: "600"
       - key: OPENAI_CHAT_ENABLED
-        value: "false"
+        sync: false
+      - key: OPENAI_MODEL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
       - key: LOG_LEVEL
         value: INFO
       - key: SUPABASE_URL
@@ -25,8 +39,10 @@ services:
         value: https://xvwmvolauhtfslylvfmc.supabase.co/auth/v1
       - key: SUPABASE_JWKS_URL
         value: https://xvwmvolauhtfslylvfmc.supabase.co/auth/v1/.well-known/jwks.json
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
       - key: CORS_ORIGINS
-        value: https://airwise-web.onrender.com,http://localhost:5173
+        value: https://airwise-web.onrender.com
 
   - type: web
     name: airwise-web

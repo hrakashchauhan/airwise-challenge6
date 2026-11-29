@@ -23,6 +23,8 @@ ALLOWED_EVENT_NAMES = frozenset(
         "ai_request_started",
         "ai_request_succeeded",
         "ai_request_failed",
+        "ai_quota_exceeded",
+        "db_request_failed",
     }
 )
 
@@ -119,6 +121,7 @@ class StructuredJsonFormatter(logging.Formatter):
             "dependency": getattr(record, "dependency", None),
             "retry_count": getattr(record, "retry_count", None),
             "source_status": getattr(record, "source_status", None),
+            "upstream_request_id": getattr(record, "upstream_request_id", None),
         }
         return json.dumps(sanitize_log_fields({k: v for k, v in payload.items() if v is not None}))
 
@@ -151,6 +154,7 @@ def emit_event(
     dependency: str | None = None,
     retry_count: int | None = None,
     source_status: str | None = None,
+    upstream_request_id: str | None = None,
 ) -> None:
     """Emit a single structured operational event using the allow-listed schema."""
     safe_event = event_name if event_name in ALLOWED_EVENT_NAMES else "request_failed"
@@ -169,5 +173,6 @@ def emit_event(
             "dependency": dependency,
             "retry_count": retry_count,
             "source_status": source_status,
+            "upstream_request_id": upstream_request_id,
         },
     )
