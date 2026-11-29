@@ -1,4 +1,5 @@
 import { createClient, type Session, type SupabaseClient, type User } from '@supabase/supabase-js';
+import { sanitizeInternalRedirect } from './domain/validation';
 
 export type { Session, User };
 
@@ -87,13 +88,16 @@ export function isSupabaseConfigured(): boolean {
 }
 
 let cachedClient: SupabaseClient | null = null;
+let cachedEnvSignature = '';
 
 export function getSupabaseClient(): SupabaseClient | null {
   if (!isSupabaseConfigured()) {
     return null;
   }
-  if (!cachedClient) {
-    const { url, key } = getSupabaseEnv();
+  const { url, key } = getSupabaseEnv();
+  const sig = `${url}|${key}`;
+  if (!cachedClient || cachedEnvSignature !== sig) {
+    cachedEnvSignature = sig;
     cachedClient = createClient(url, key, {
       auth: {
         flowType: 'pkce',
@@ -124,4 +128,67 @@ export async function refreshAccessToken(): Promise<string | null> {
     return null;
   }
   return data.session.access_token;
+}
+
+export async function signInWithGoogleOAuth(returnTo = '/'): Promise<{ errorMessage: string | null }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return {
+      errorMessage:
+        'Supabase authentication is not configured in this build. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY first.',
+    };
+  }
+  const safeNext = sanitizeInternalRedirect(returnTo, '/');
+  const redirectUrl = `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`;
+
+  const { error } = await client.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: redirectUrl,
+    },
+  });
+
+  if (error) {
+    return { errorMessage: error.message };
+  }
+  return { errorMessage: null };
+}
+
+export function parseAuthCallbackState(search: string, hash: string): {
+  errorCode: string | null;
+  errorDescription: string | null;
+  isExpiredOrInvalidLink: boolean;
+  nextPath: string;
+  type: string | null;
+} {
+  const queryParams = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+
+  const errorCode =
+    queryParams.get('error_code') ||
+    hashParams.get('error_code') ||
+    queryParams.get('error') ||
+    hashParams.get('error');
+  const rawDesc =
+    queryParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    null;
+  const errorDescription = rawDesc ? rawDesc.replace(/\+/g, ' ') : null;
+  const type = queryParams.get('type') || hashParams.get('type') || null;
+  const nextPath = sanitizeInternalRedirect(queryParams.get('next'), '/');
+
+  const combined = `${errorCode ?? ''} ${errorDescription ?? ''}`.toLowerCase();
+  const isExpiredOrInvalidLink =
+    combined.includes('expired') ||
+    combined.includes('invalid') ||
+    combined.includes('otp_expired') ||
+    combined.includes('flow_state_not_found');
+
+  return {
+    errorCode,
+    errorDescription,
+    isExpiredOrInvalidLink,
+    nextPath,
+    type,
+  };
 }

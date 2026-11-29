@@ -38,3 +38,7 @@ if (typeof globalThis.localStorage === 'undefined' || typeof globalThis.localSto
     Object.defineProperty(window, 'localStorage', { value: mem, configurable: true, writable: true });
   }
 }
+
+if (typeof window !== 'undefined') {
+  window.scrollTo = () => {};
+}

@@ -1,2 +1,32 @@
 <!doctype html>
-<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="theme-color" content="#143d30"/><meta name="description" content="AIRWISE helps you understand air-quality information and choose practical actions."/><title>AIRWISE — clearer air decisions</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#F5F5F2" id="airwise-theme-color" />
+    <meta
+      name="description"
+      content="AIRWISE — Clear, source-attributed air-quality context and practical daily planning for Indian cities and households."
+    />
+    <title>AIRWISE — Today's Air Context</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('airwise-theme');
+          var prefersDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved =
+            stored === 'dark' || (stored !== 'light' && prefersDark) ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', resolved);
+          var meta = document.getElementById('airwise-theme-color');
+          if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0B0F0D' : '#F5F5F2');
+        } catch (_e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

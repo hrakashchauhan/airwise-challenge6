@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ErrorBoundary } from '../app/ErrorBoundary';
 import App from './App';
 
 function desktopNav() {
   return within(screen.getByRole('navigation', { name: 'Main navigation' }));
 }
 
-describe('AIRWISE guest experience', () => {
+describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance journeys', () => {
   beforeEach(() => {
     localStorage.clear();
+    window.history.replaceState(null, '', '/');
     vi.unstubAllGlobals();
     vi.stubEnv('VITE_DATA_MODE', 'demo');
     vi.stubEnv('VITE_API_BASE_URL', '');
@@ -17,82 +19,165 @@ describe('AIRWISE guest experience', () => {
     vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY', '');
   });
 
-  it('renders an explicitly labelled demo dashboard without measurements', async () => {
+  it('renders welcome banner and explicitly labelled demo Today view without fabricated readings', async () => {
     render(<App />);
+    expect(
+      screen.getByText(/Your day, understood—with clarity you can trust/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Delhi' })).toBeInTheDocument();
     expect((await screen.findAllByText('DEMO — NOT LIVE DATA')).length).toBeGreaterThan(0);
-    expect(screen.getByText('No measurements in demo mode')).toBeInTheDocument();
-    expect(screen.getByText('Your next actions')).toBeInTheDocument();
+    expect(screen.getAllByText('No measurements in demo mode').length).toBeGreaterThan(0);
+    expect(screen.getByRole('heading', { name: 'Your next actions' })).toBeInTheDocument();
   });
 
-  it('navigates to indoor guidance and asks relevant household questions', async () => {
-    render(<App />);
-    await userEvent.click(desktopNav().getByRole('button', { name: 'Indoor air' }));
-    expect(screen.getByRole('heading', { name: 'A quick indoor-air check' })).toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText(/Visible smoke is present/i));
-    expect(screen.getByRole('heading', { name: 'Address the smoke source first' })).toBeInTheDocument();
-    expect(screen.getByText('Indoor air has not been measured')).toBeInTheDocument();
-  });
+  it('handles denied browser geolocation gracefully and preserves manual city selection (LOC-01)', async () => {
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: (_ok: PositionCallback, err: PositionErrorCallback) => {
+          err({ code: 1, message: 'User denied', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 } as GeolocationPositionError);
+        },
+      },
+    });
 
-  it('supports manual city changes and shows the selected location', async () => {
     render(<App />);
+    await userEvent.click(screen.getByRole('button', { name: /Use my location/i }));
+    expect(screen.getByText(/Location permission was declined/i)).toBeInTheDocument();
+
     fireEvent.change(screen.getByLabelText('Selected city'), { target: { value: 'Mumbai' } });
-    expect(await screen.findByRole('heading', { name: 'Mumbai' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Mumbai', level: 1 })).toBeInTheDocument();
   });
 
-  it('shows a useful empty history state and saves a local check', async () => {
+  it('supports location exploration search, honest no-results state, and map/table switcher (LOC-02)', async () => {
     render(<App />);
-    await userEvent.click(desktopNav().getByRole('button', { name: 'History' }));
+    await userEvent.click(desktopNav().getByRole('link', { name: /Explore & Map/i }));
+
+    const searchInput = await screen.findByPlaceholderText(/Search Delhi, Kochi/i);
+    await userEvent.type(searchInput, 'UnmappedTownXYZ');
+    expect(screen.getByText(/No preset city matched “UnmappedTownXYZ”/i)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Show all 13 presets/i }));
+    const resultsList = screen.getByRole('list', { name: /Matching supported cities/i });
+    expect(within(resultsList).getByText(/Kochi, Kerala/i)).toBeInTheDocument();
+
+    // Test manual custom coordinate lookup and invalid coordinate error
+    await userEvent.type(screen.getByLabelText(/Latitude/i), '99');
+    await userEvent.type(screen.getByLabelText(/Longitude/i), '75.78');
+    await userEvent.click(screen.getByRole('button', { name: 'Load coordinates' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/Latitude must be between -90 and 90/i);
+
+    await userEvent.clear(screen.getByLabelText(/Latitude/i));
+    await userEvent.type(screen.getByLabelText(/Latitude/i), '11.2588');
+    await userEvent.type(screen.getByLabelText(/Area label/i), 'Kozhikode');
+    await userEvent.click(screen.getByRole('button', { name: 'Load coordinates' }));
+    expect(screen.getByRole('heading', { name: /Kozhikode, Custom coordinates/i })).toBeInTheDocument();
+
+    // Switch geographic map to accessible table alternative
+    await userEvent.click(screen.getByRole('button', { name: 'Table view' }));
+    expect(
+      screen.getByRole('table', { name: /Supported Indian city-centre reference coordinates/i }),
+    ).toBeInTheDocument();
+  });
+
+  it('supports Daily Plan customization and conditional Indoor Air guidance (PLAN-01)', async () => {
+    render(<App />);
+    await userEvent.click(desktopNav().getByRole('link', { name: /Daily Plan/i }));
+
+    expect(await screen.findByRole('heading', { name: 'A quick indoor-air check' })).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText(/Visible smoke is present/i));
+    expect(
+      screen.getByRole('heading', { name: 'Address the smoke source first' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Indoor air has not been measured')).toBeInTheDocument();
+
+    // Guest plan customization controls (persona, goals, time window) & save-plan prompt
+    await userEvent.selectOptions(screen.getByLabelText(/What best describes your day/i), 'outdoor_worker');
+    await userEvent.selectOptions(screen.getByLabelText(/Planned activity window/i), 'morning');
+    await userEvent.click(screen.getByRole('button', { name: /Lower-smoke commute/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Save plan/i }));
+    expect(screen.getByText(/Sign in to save daily plan snapshots/i)).toBeInTheDocument();
+
+    // Mark an action not feasible with reason
+    const notFeasibleBtns = screen.getAllByRole('button', { name: /Not feasible\?/i });
+    await userEvent.click(notFeasibleBtns[0]);
+    await userEvent.click(screen.getByRole('button', { name: /Work or shift schedule prevents it/i }));
+    expect(screen.getByText(/Marked not feasible \(work constraint\)/i)).toBeInTheDocument();
+  });
+
+  it('saves a local check, displays it in Trends & History, and confirms before clearing', async () => {
+    render(<App />);
+    await userEvent.click(desktopNav().getByRole('link', { name: /Trends & History/i }));
+    expect(await screen.findByText('No saved checks yet')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('link', { name: /Go to overview/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Save this air check/i }));
+
+    await userEvent.click(desktopNav().getByRole('link', { name: /Trends & History/i }));
+    expect(await screen.findByText('Delhi')).toBeInTheDocument();
+
+    // Clear all opens accessible confirmation modal first
+    await userEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/Clear all saved device checks\?/i)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Clear checks' }));
     expect(screen.getByText('No saved checks yet')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Go to overview' }));
-    await userEvent.click(await screen.findByRole('button', { name: /Save this air check/ }));
-    await userEvent.click(desktopNav().getByRole('button', { name: 'History' }));
-    expect(screen.getByText('Delhi')).toBeInTheDocument();
-    expect(screen.getAllByText('DEMO — NOT LIVE DATA').length).toBeGreaterThan(0);
   });
 
-  it('uses a deterministic, honest answer in demo mode', async () => {
+  it('supports browser-pinned Saved Places CRUD (DEP-04) and truthful inactive Alerts status (DEP-05)', async () => {
     render(<App />);
-    await userEvent.click(desktopNav().getByRole('button', { name: 'Ask AIRWISE' }));
-    await userEvent.type(screen.getByLabelText('Your question'), 'Should I open a window?');
-    await userEvent.click(screen.getByRole('button', { name: /^Ask$/ }));
-    expect(await screen.findByText(/no verified readings/i)).toBeInTheDocument();
+    await userEvent.click(desktopNav().getByRole('link', { name: /Saved Places/i }));
+    expect(await screen.findByText(/Stored on this browser only/i)).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText(/Custom label/i), 'Home Base');
+    await userEvent.click(screen.getByRole('button', { name: /Add to Saved Places/i }));
+    expect(screen.getByRole('heading', { name: 'Home Base' })).toBeInTheDocument();
+
+    // Rename and remove pinned place
+    await userEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    const renameInput = screen.getByLabelText('Place label');
+    await userEvent.clear(renameInput);
+    await userEvent.type(renameInput, 'Campus Hub');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('heading', { name: 'Campus Hub' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Campus Hub' }));
+    expect(screen.queryByRole('heading', { name: 'Campus Hub' })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Alerts status' }));
+    expect(
+      screen.getByRole('heading', {
+        name: /Automated push, email, and SMS alerts are not active/i,
+      }),
+    ).toBeInTheDocument();
   });
 
-  it('keeps profile in guest mode and discloses unavailable authentication', async () => {
+  it('supports keyboard completion, theme switching, mobile navigation, and unconfigured auth notice', async () => {
     render(<App />);
-    await userEvent.click(desktopNav().getByRole('button', { name: 'Profile & privacy' }));
-    expect(screen.getByText('Guest on this device')).toBeInTheDocument();
+    const actionBtn = screen.getByRole('button', {
+      name: /Mark completed: Check conditions before changing your routine/i,
+    });
+    actionBtn.focus();
+    expect(actionBtn).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(actionBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Toggle dark appearance
+    const themeBtn = screen.getByRole('button', { name: /Switch to dark appearance/i });
+    await userEvent.click(themeBtn);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+
+    // Mobile navigation reachability
+    const mobileNav = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
+    await userEvent.click(mobileNav.getByRole('link', { name: /Daily Plan/i }));
+    expect(await screen.findByRole('heading', { name: /A practical plan for Delhi/i })).toBeInTheDocument();
+
+    // Settings guest mode & unconfigured auth disclosure
+    await userEvent.click(screen.getByRole('link', { name: /Account, preferences, and settings/i }));
+    expect(await screen.findByText('Guest on this device')).toBeInTheDocument();
     expect(screen.getByText(/aren’t available in this build/i)).toBeInTheDocument();
   });
 
-  it('supports keyboard navigation and action completion', async () => {
-    render(<App />);
-    const action = screen.getByRole('button', { name: /Mark completed: Check conditions/ });
-    action.focus();
-    expect(action).toHaveFocus();
-    await userEvent.keyboard('{Enter}');
-    expect(action).toHaveAttribute('aria-pressed', 'true');
-  });
-
-  it('keeps all primary journeys reachable from mobile navigation', async () => {
-    render(<App />);
-    const nav = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
-    await userEvent.click(nav.getByRole('button', { name: 'Ask AIRWISE' }));
-    expect(screen.getByRole('heading', { name: 'Ask AIRWISE', level: 2 })).toBeInTheDocument();
-    await userEvent.click(nav.getByRole('button', { name: 'Profile & privacy' }));
-    expect(screen.getByRole('heading', { name: 'Your preferences, your choice' })).toBeInTheDocument();
-  });
-
-  it('renders service failure as a labelled demo fallback', async () => {
-    vi.stubEnv('VITE_DATA_MODE', 'live');
-    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network down')));
-    render(<App />);
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Showing the labelled demo state/);
-    expect(await screen.findByText('No measurements in demo mode')).toBeInTheDocument();
-  });
-
-  it('renders live API forecast summary, plan, and grounded assistant answer when backend responds', async () => {
+  it('renders live API forecast summary, accessible chart/table toggle, and grounded explainer (DATA-02, A11Y-03)', async () => {
     vi.stubEnv('VITE_DATA_MODE', 'live');
     vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000/api/v1');
 
@@ -104,7 +189,10 @@ describe('AIRWISE guest experience', () => {
       if (url === 'http://localhost:8000/api/v1/source-status') {
         return new Response(
           JSON.stringify({
-            sources: [{ provider: 'open_meteo_cams', status: 'available', last_success_at: null, note: 'Active' }],
+            sources: [
+              { provider: 'open_meteo_cams', status: 'available', last_success_at: null, note: 'Active' },
+              { provider: 'cpcb_ogd', status: 'disabled', last_success_at: null, note: 'Disabled' },
+            ],
           }),
           { status: 200 },
         );
@@ -112,7 +200,7 @@ describe('AIRWISE guest experience', () => {
       if (url.startsWith('http://localhost:8000/api/v1/air/summary')) {
         return new Response(
           JSON.stringify({
-            location: { latitude: 28.6139, longitude: 77.209, display_name: 'Delhi, Delhi (approximate city centre)' },
+            location: { latitude: 28.6139, longitude: 77.209, display_name: 'Delhi' },
             record_type: 'forecast',
             source: {
               provider: 'open_meteo_cams',
@@ -151,6 +239,14 @@ describe('AIRWISE guest experience', () => {
               {
                 valid_time: '2026-11-29T14:00:00Z',
                 pollutants: [{ pollutant: 'pm2_5', value: 88.1, unit: 'μg/m³', averaging_period: '1h_model_step' }],
+              },
+              {
+                valid_time: '2026-11-29T17:00:00Z',
+                pollutants: [{ pollutant: 'pm2_5', value: null, unit: 'μg/m³', averaging_period: '1h_model_step' }],
+              },
+              {
+                valid_time: '2026-11-29T20:00:00Z',
+                pollutants: [{ pollutant: 'pm2_5', value: 76.4, unit: 'μg/m³', averaging_period: '1h_model_step' }],
               },
             ],
             limitations: ['Coarse model grid only.'],
@@ -198,26 +294,348 @@ describe('AIRWISE guest experience', () => {
     vi.stubGlobal('fetch', mockFetch);
     render(<App />);
 
-    expect(await screen.findByText('84.2')).toBeInTheDocument();
+    expect((await screen.findAllByText('84.2')).length).toBeGreaterThan(0);
     expect(screen.getByText('MODEL FORECAST')).toBeInTheDocument();
+    expect(screen.getByText('Not reported')).toBeInTheDocument();
     expect(screen.getByText('Shift brisk walk to midday')).toBeInTheDocument();
-    expect(screen.getAllByText(/API connected · v1.0.0/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/API connected · v1.0.0/)).toBeInTheDocument();
+    expect(screen.getByText(/1 missing interval shown as gaps/i)).toBeInTheDocument();
 
-    await userEvent.click(desktopNav().getByRole('button', { name: 'Ask AIRWISE' }));
+    // Switch forecast chart to accessible Table view
+    await userEvent.click(screen.getByRole('button', { name: 'Table' }));
+    expect(screen.getByRole('table', { name: /24-hour model forecast/i })).toBeInTheDocument();
+
+    // Open secondary grounded explainer drawer
+    await userEvent.click(
+      screen.getByText(/Questions about this reading or its limitations/i),
+    );
     await userEvent.type(screen.getByLabelText('Your question'), 'What does PM2.5 mean?');
-    await userEvent.click(screen.getByRole('button', { name: /^Ask$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Explain' }));
     expect(await screen.findByText(/CAMS Global indicates elevated PM2\.5/)).toBeInTheDocument();
   });
 
-  it('never reports connected when /api/v1/health fails', async () => {
+  it('never reports connected when /api/v1/health fails and falls back to labelled demo (DATA-05)', async () => {
     vi.stubEnv('VITE_DATA_MODE', 'live');
     vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ error: { code: 'DOWN', message: 'Unavailable' } }), { status: 503 })),
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: { code: 'DOWN', message: 'Unavailable' } }), {
+            status: 503,
+          }),
+      ),
     );
     render(<App />);
     expect(await screen.findByText('AIRWISE API unavailable')).toBeInTheDocument();
     expect(screen.queryByText(/API connected/)).not.toBeInTheDocument();
+    const alertBanner = await screen.findByRole('alert');
+    expect(alertBanner).toHaveTextContent(/Showing the labelled demo state\./);
+    expect(alertBanner).not.toHaveTextContent(/\.\./);
+  });
+
+  it('supports geolocation accepted, rapid out-of-order city cancellation, offline banner, and observation/stale states (LOC-01, DATA-01, DATA-03, PERF-01)', async () => {
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: (ok: PositionCallback) => {
+          ok({
+            coords: { latitude: 11.2588, longitude: 75.7804 } as GeolocationCoordinates,
+          } as GeolocationPosition);
+        },
+      },
+    });
+
+    vi.stubEnv('VITE_DATA_MODE', 'live');
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+
+    let resolveDelhi!: (res: Response) => void;
+    const delhiPromise = new Promise<Response>((resolve) => {
+      resolveDelhi = resolve;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/health')) {
+          return Promise.resolve(new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0' }), { status: 200 }));
+        }
+        if (url.endsWith('/api/v1/source-status')) {
+          return Promise.resolve(new Response(JSON.stringify({ sources: [] }), { status: 200 }));
+        }
+        if (url.includes('/api/v1/air/summary') && url.includes('latitude=28.6139')) {
+          return delhiPromise;
+        }
+        if (url.includes('/api/v1/air/summary')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                location: { latitude: 11.2588, longitude: 75.7804, display_name: 'Approximate location' },
+                record_type: 'observation',
+                source: {
+                  provider: 'cpcb_ogd',
+                  source_name: 'CPCB Verified Station',
+                  data_kind: 'station_observation',
+                },
+                retrieved_at: new Date().toISOString(),
+                valid_time: new Date().toISOString(),
+                pollutants: [
+                  { pollutant: 'pm2_5', value: 51.3, unit: 'μg/m³', averaging_period: '24h' },
+                ],
+                quality_status: 'stale',
+                limitations: ['Station reading older than 6 hours.'],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.includes('/api/v1/air/forecast')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                record_type: 'forecast',
+                source: { provider: 'open_meteo_cams', source_name: 'CAMS', data_kind: 'model_forecast' },
+                retrieved_at: new Date().toISOString(),
+                points: [],
+                limitations: [],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith('/api/v1/plan')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                plan_id: 'obs-plan',
+                rule_version: 'airwise-rules-1.0.0',
+                record_type: 'observation',
+                actions: [
+                  {
+                    id: 'ACT_OBS',
+                    title: 'Shift heavy work away from evening traffic',
+                    why: 'Peak traffic elevates roadside particulates.',
+                    timing: 'Morning',
+                    effort: 'low',
+                    cost_band: 'no_cost',
+                    evidence_ids: ['E003'],
+                    limitations: ['Coarse guidance only.'],
+                  },
+                ],
+                limitations: [],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 404 }));
+      }),
+    );
+
+    render(<App />);
+    // Rapidly trigger browser geolocation before slow Delhi request finishes
+    await userEvent.click(screen.getByRole('button', { name: /Use my location/i }));
+    expect(await screen.findByRole('heading', { name: 'Approximate location', level: 1 })).toBeInTheDocument();
+    expect((await screen.findAllByText('51.3')).length).toBeGreaterThan(0);
+    expect(screen.getByText('STALE DATA')).toBeInTheDocument();
+
+    // Now resolve slow Delhi response — must NOT overwrite Approximate location
+    resolveDelhi(
+      new Response(
+        JSON.stringify({
+          location: { latitude: 28.6139, longitude: 77.209, display_name: 'Delhi' },
+          record_type: 'forecast',
+          source: { provider: 'open_meteo_cams', source_name: 'CAMS', data_kind: 'model_forecast' },
+          retrieved_at: new Date().toISOString(),
+          valid_time: new Date().toISOString(),
+          pollutants: [{ pollutant: 'pm2_5', value: 199.9, unit: 'μg/m³', averaging_period: '1h' }],
+          quality_status: 'valid',
+          limitations: [],
+        }),
+        { status: 200 },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByText('199.9')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Approximate location', level: 1 })).toBeInTheDocument();
+
+    // Simulate offline event
+    window.dispatchEvent(new Event('offline'));
+    expect(await screen.findByText(/You appear to be offline/i)).toBeInTheDocument();
+  });
+
+  it('supports bilingual English/Hindi (hi) switching for guest and signed-in flows without clipping (REQ-028)', async () => {
+    render(<App />);
+    await userEvent.click(screen.getByRole('link', { name: /Account, preferences, and settings/i }));
+
+    const localeSelect = await screen.findByLabelText(/Interface language|भाषा चुनें/i);
+    await userEvent.selectOptions(localeSelect, 'hi');
+
+    expect(document.documentElement.lang).toBe('hi');
+    expect(localStorage.getItem('airwise-locale')).toBe('hi');
+    expect(desktopNav().getByRole('link', { name: /आज/i })).toBeInTheDocument();
+
+    await userEvent.click(desktopNav().getByRole('link', { name: /आज/i }));
+    expect(await screen.findByRole('button', { name: /यह एयर चेक सहेजें/i })).toBeInTheDocument();
+  });
+
+  it('traps keyboard focus inside ConfirmDialog and restores focus on Escape (A11Y-01)', async () => {
+    localStorage.setItem(
+      'airwise-history',
+      JSON.stringify([{ id: 'c1', city: 'Patna', savedAt: '2026-11-29T10:00:00Z', mode: 'demo', actions: [] }]),
+    );
+    render(<App />);
+    await userEvent.click(desktopNav().getByRole('link', { name: /Trends & History/i }));
+
+    const clearBtn = await screen.findByRole('button', { name: 'Clear all' });
+    await userEvent.click(clearBtn);
+    const dialog = screen.getByRole('dialog');
+    const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Clear checks' });
+
+    expect(cancelBtn).toHaveFocus();
+    await userEvent.tab();
+    expect(confirmBtn).toHaveFocus();
+    // Tabbing past last button wraps back inside modal dialog
+    await userEvent.tab();
+    expect(cancelBtn).toHaveFocus();
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(clearBtn).toHaveFocus();
+  });
+
+  it('switches forecast horizons (24h/48h/72h) and pollutant tabs on Trends & History', async () => {
+    vi.stubEnv('VITE_DATA_MODE', 'live');
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+
+    const requestedHours: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/health')) {
+          return new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0' }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/source-status')) {
+          return new Response(JSON.stringify({ sources: [] }), { status: 200 });
+        }
+        if (url.includes('/api/v1/air/summary')) {
+          return new Response(
+            JSON.stringify({
+              location: { latitude: 28.6139, longitude: 77.209, display_name: 'Delhi' },
+              record_type: 'forecast',
+              source: { provider: 'open_meteo_cams', source_name: 'CAMS', data_kind: 'model_forecast' },
+              retrieved_at: new Date().toISOString(),
+              valid_time: new Date().toISOString(),
+              pollutants: [{ pollutant: 'pm2_5', value: 64, unit: 'μg/m³', averaging_period: '1h' }],
+              quality_status: 'valid',
+              limitations: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/v1/air/forecast')) {
+          const parsed = new URL(url);
+          requestedHours.push(parsed.searchParams.get('hours') || '24');
+          return new Response(
+            JSON.stringify({
+              record_type: 'forecast',
+              source: { provider: 'open_meteo_cams', source_name: 'CAMS', data_kind: 'model_forecast' },
+              retrieved_at: new Date().toISOString(),
+              points: [
+                {
+                  valid_time: '2026-11-29T14:00:00Z',
+                  pollutants: [
+                    { pollutant: 'pm2_5', value: 64, unit: 'μg/m³', averaging_period: '1h_model_step' },
+                    { pollutant: 'pm10', value: 112, unit: 'μg/m³', averaging_period: '1h_model_step' },
+                  ],
+                },
+              ],
+              limitations: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/api/v1/plan')) {
+          return new Response(
+            JSON.stringify({
+              plan_id: 'p1',
+              rule_version: '1.0.0',
+              record_type: 'forecast',
+              actions: [],
+              limitations: [],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    render(<App />);
+    await userEvent.click(desktopNav().getByRole('link', { name: /Trends & History/i }));
+    expect(await screen.findByRole('heading', { name: '24-hour pollutant forecast' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '72 hours' }));
+    expect(await screen.findByRole('heading', { name: '72-hour pollutant forecast' })).toBeInTheDocument();
+    expect(requestedHours).toContain('72');
+
+    await userEvent.click(screen.getByRole('button', { name: 'PM10' }));
+    expect(screen.getByText(/112 μg\/m³/)).toBeInTheDocument();
+  });
+
+  it('renders ErrorBoundary recovery screen when a child throws unexpectedly', () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    function Boom(): never {
+      throw new Error('Synthetic render failure');
+    }
+    render(
+      <ErrorBoundary>
+        <Boom />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(/This view encountered an unexpected error/i);
+    expect(screen.getByRole('button', { name: 'Try rendering again' })).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
+
+  it('localizes Welcome banner in Hindi and separates neighbouring map city labels', async () => {
+    localStorage.setItem('airwise-locale', 'hi');
+    render(<App />);
+    expect(await screen.findByText(/AIRWISE में आपका स्वागत है/)).toBeInTheDocument();
+
+    await userEvent.click(desktopNav().getByRole('link', { name: 'स्थान और मानचित्र' }));
+    const svg = await screen.findByRole('group', {
+      name: /Schematic map of India/i,
+    });
+    const labels = Array.from(svg.querySelectorAll('text'));
+    const bengaluru = labels.find((el) => el.textContent === 'Bengaluru');
+    const chennai = labels.find((el) => el.textContent === 'Chennai');
+    const mumbai = labels.find((el) => el.textContent === 'Mumbai');
+    const pune = labels.find((el) => el.textContent === 'Pune');
+    expect(bengaluru?.getAttribute('text-anchor')).toBe('end');
+    expect(chennai?.getAttribute('text-anchor')).toBe('start');
+    expect(mumbai?.getAttribute('text-anchor')).toBe('end');
+    expect(pune?.getAttribute('text-anchor')).toBe('start');
+  });
+
+  it('switches color appearance and interface language in Settings and persists preferences (REQ-028)', async () => {
+    render(<App />);
+    await userEvent.click(screen.getByRole('link', { name: /Account, preferences, and settings/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Your preferences, your choice' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Dark' }));
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(localStorage.getItem('airwise-theme')).toBe('dark');
+
+    await userEvent.selectOptions(screen.getByLabelText('Interface language'), 'hi');
+    expect(document.documentElement.lang).toBe('hi');
+    expect(localStorage.getItem('airwise-locale')).toBe('hi');
+    expect(
+      await screen.findByRole('heading', { name: 'आपकी प्राथमिकताएं, आपकी पसंद' }),
+    ).toBeInTheDocument();
   });
 });

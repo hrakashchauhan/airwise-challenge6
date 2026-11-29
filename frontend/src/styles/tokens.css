@@ -1,0 +1,232 @@
+/* ==========================================================================
+   AIRWISE Phase 1 — Semantic Design Tokens (Light & Dark Appearance)
+   Apple-HIG-inspired clarity, hierarchy, restraint, and WCAG 2.2 AA contrast
+   ========================================================================== */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surfaces & Materials */
+  --color-canvas: #f5f5f2;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #eceee9;
+  --color-surface-subtle: #f9faf7;
+  --color-nav-translucent: rgba(245, 245, 242, 0.86);
+  --color-scrim: rgba(14, 22, 18, 0.44);
+
+  /* Typography Ink (WCAG 2.2 AA verified >= 4.5:1 on canvas & surface) */
+  --color-text-primary: #111a16;
+  --color-text-secondary: #43524a;
+  --color-text-tertiary: #5d6d64;
+  --color-text-inverse: #f7faf8;
+
+  /* Borders & Hairlines */
+  --color-border-subtle: rgba(17, 26, 22, 0.09);
+  --color-border-strong: rgba(17, 26, 22, 0.2);
+  --color-divider: rgba(17, 26, 22, 0.07);
+
+  /* Brand & Interactive */
+  --color-interactive-primary: #163a2d;
+  --color-interactive-primary-hover: #1f4f3e;
+  --color-interactive-primary-active: #0f2920;
+  --color-interactive-primary-fg: #ffffff;
+  --color-interactive-secondary: #e7ece7;
+  --color-interactive-secondary-hover: #dbe3db;
+  --color-interactive-secondary-fg: #143226;
+  --color-accent-subtle: #e6efe9;
+  --color-accent-ink: #164433;
+  --color-focus-ring: #1b6b4f;
+
+  /* Semantic Feedback States */
+  --color-status-success-bg: #e7f3ec;
+  --color-status-success-fg: #155233;
+  --color-status-success-border: #bddbc8;
+
+  --color-status-warning-bg: #fdf2df;
+  --color-status-warning-fg: #6e470b;
+  --color-status-warning-border: #ebd09f;
+
+  --color-status-danger-bg: #fbeae7;
+  --color-status-danger-fg: #7e2418;
+  --color-status-danger-border: #ebbeb6;
+
+  --color-status-info-bg: #eaf1f7;
+  --color-status-info-fg: #1b4568;
+  --color-status-info-border: #bfd4e6;
+
+  /* Concentration Planning Bands (Non-AQI; always paired with icon + text) */
+  --color-band-lower-bg: #e6f3ec;
+  --color-band-lower-fg: #155334;
+  --color-band-lower-accent: #237a4e;
+
+  --color-band-elevated-bg: #fcf2df;
+  --color-band-elevated-fg: #6d470c;
+  --color-band-elevated-accent: #b27716;
+
+  --color-band-high-bg: #fdede4;
+  --color-band-high-fg: #7d3312;
+  --color-band-high-accent: #c45320;
+
+  --color-band-very-high-bg: #fae7ea;
+  --color-band-very-high-fg: #7a1c2d;
+  --color-band-very-high-accent: #b32d45;
+
+  --color-band-unknown-bg: #ecefe9;
+  --color-band-unknown-fg: #44534a;
+  --color-band-unknown-accent: #68786e;
+
+  /* Chart & Map Palette */
+  --color-chart-line: #1a5c44;
+  --color-chart-area: rgba(26, 92, 68, 0.12);
+  --color-chart-grid: rgba(17, 26, 22, 0.08);
+  --color-chart-point-bg: #ffffff;
+  --color-map-land: #eef1ec;
+  --color-map-stroke: #cbd4c9;
+  --color-map-pin: #4f6358;
+  --color-map-pin-active: #163a2d;
+
+  /* Elevation (Restrained — surfaces lead, shadows whisper) */
+  --shadow-xs: 0 1px 2px rgba(15, 25, 20, 0.04);
+  --shadow-sm: 0 2px 8px rgba(15, 25, 20, 0.05), 0 1px 2px rgba(15, 25, 20, 0.03);
+  --shadow-md: 0 10px 30px rgba(15, 25, 20, 0.08), 0 2px 6px rgba(15, 25, 20, 0.04);
+  --shadow-dialog: 0 24px 60px rgba(11, 18, 15, 0.22);
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Inter',
+    'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-display: clamp(2rem, 3.2vw, 2.75rem);
+  --text-h1: clamp(1.5rem, 2.2vw, 2rem);
+  --text-h2: clamp(1.1875rem, 1.5vw, 1.375rem);
+  --text-h3: 1.0625rem;
+  --text-body-lg: 1.0625rem;
+  --text-body: 0.9375rem;
+  --text-body-sm: 0.84375rem;
+  --text-label: 0.8125rem;
+  --text-caption: 0.75rem;
+  --text-metric-xl: clamp(2.25rem, 4vw, 3.25rem);
+  --text-metric-md: 1.375rem;
+
+  /* Spacing Scale (4px rhythm) */
+  --space-1: 0.25rem;  /* 4px */
+  --space-2: 0.5rem;   /* 8px */
+  --space-3: 0.75rem;  /* 12px */
+  --space-4: 1rem;     /* 16px */
+  --space-5: 1.25rem;  /* 20px */
+  --space-6: 1.5rem;   /* 24px */
+  --space-8: 2rem;     /* 32px */
+  --space-10: 2.5rem;  /* 40px */
+  --space-12: 3rem;    /* 48px */
+  --space-16: 4rem;    /* 64px */
+
+  /* Layout & Touch Constraints */
+  --container-max: 1200px;
+  --container-reading: 720px;
+  --header-height: 64px;
+  --mobile-nav-height: 64px;
+  --touch-target-min: 44px;
+
+  /* Shape */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 9999px;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 140ms;
+  --duration-normal: 220ms;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --color-canvas: #0b0f0d;
+  --color-surface: #131916;
+  --color-surface-raised: #18201c;
+  --color-surface-sunken: #0e1310;
+  --color-surface-subtle: #151c18;
+  --color-nav-translucent: rgba(11, 15, 13, 0.86);
+  --color-scrim: rgba(0, 0, 0, 0.68);
+
+  --color-text-primary: #f1f5f2;
+  --color-text-secondary: #b3c1b9;
+  --color-text-tertiary: #8d9e94;
+  --color-text-inverse: #0b1410;
+
+  --color-border-subtle: rgba(241, 245, 242, 0.1);
+  --color-border-strong: rgba(241, 245, 242, 0.22);
+  --color-divider: rgba(241, 245, 242, 0.08);
+
+  --color-interactive-primary: #6bc49c;
+  --color-interactive-primary-hover: #83d1ae;
+  --color-interactive-primary-active: #53af86;
+  --color-interactive-primary-fg: #081811;
+  --color-interactive-secondary: #1e2823;
+  --color-interactive-secondary-hover: #27342d;
+  --color-interactive-secondary-fg: #e7f0eb;
+  --color-accent-subtle: rgba(107, 196, 156, 0.14);
+  --color-accent-ink: #8ad8b5;
+  --color-focus-ring: #7ad3ac;
+
+  --color-status-success-bg: rgba(46, 160, 101, 0.16);
+  --color-status-success-fg: #8ce0b3;
+  --color-status-success-border: rgba(107, 196, 156, 0.32);
+
+  --color-status-warning-bg: rgba(219, 154, 44, 0.16);
+  --color-status-warning-fg: #f5ca7b;
+  --color-status-warning-border: rgba(235, 179, 80, 0.34);
+
+  --color-status-danger-bg: rgba(224, 83, 66, 0.16);
+  --color-status-danger-fg: #f8aba1;
+  --color-status-danger-border: rgba(232, 114, 99, 0.35);
+
+  --color-status-info-bg: rgba(76, 152, 214, 0.16);
+  --color-status-info-fg: #9fd0f7;
+  --color-status-info-border: rgba(112, 175, 227, 0.34);
+
+  --color-band-lower-bg: rgba(46, 160, 101, 0.16);
+  --color-band-lower-fg: #8ee0b5;
+  --color-band-lower-accent: #52c488;
+
+  --color-band-elevated-bg: rgba(219, 154, 44, 0.17);
+  --color-band-elevated-fg: #f5cb7d;
+  --color-band-elevated-accent: #e09f32;
+
+  --color-band-high-bg: rgba(222, 112, 56, 0.18);
+  --color-band-high-fg: #f9b491;
+  --color-band-high-accent: #e67c47;
+
+  --color-band-very-high-bg: rgba(214, 68, 95, 0.19);
+  --color-band-very-high-fg: #faa8b7;
+  --color-band-very-high-accent: #e35d76;
+
+  --color-band-unknown-bg: rgba(164, 179, 170, 0.13);
+  --color-band-unknown-fg: #c2cfc7;
+  --color-band-unknown-accent: #8a9b91;
+
+  --color-chart-line: #6bc49c;
+  --color-chart-area: rgba(107, 196, 156, 0.16);
+  --color-chart-grid: rgba(241, 245, 242, 0.09);
+  --color-chart-point-bg: #131916;
+  --color-map-land: #1a231e;
+  --color-map-stroke: #304038;
+  --color-map-pin: #8fa397;
+  --color-map-pin-active: #7ad3ac;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0.01ms;
+    --duration-normal: 0.01ms;
+  }
+}

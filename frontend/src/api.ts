@@ -1,6 +1,8 @@
 import { getAccessToken, refreshAccessToken, type LocalSavedCheck } from './supabase';
 import type {
   Action,
+  ActionReasonCode,
+  ActionStatus,
   AirSummary,
   AiUsageStatus,
   AssistantResponse,
@@ -10,10 +12,17 @@ import type {
   CloudPlanItem,
   CloudPreferences,
   CloudProfile,
+  CoverageReportResponse,
   ForecastResponse,
+  GoalCode,
   HistoryReport,
+  IndoorContextState,
   PlanResponse,
   Pollutant,
+  PollutantCode,
+  SourceStatusItem,
+  TimeOfDay,
+  TrendsReportResponse,
 } from './types';
 
 function getBase(): string {
@@ -38,6 +47,7 @@ export class ApiError extends Error {
   retryAfter: number | null;
   isTimeout: boolean;
   isNetwork: boolean;
+  isAborted: boolean;
 
   constructor(
     message: string,
@@ -48,6 +58,7 @@ export class ApiError extends Error {
       retryAfter?: number | null;
       isTimeout?: boolean;
       isNetwork?: boolean;
+      isAborted?: boolean;
     },
   ) {
     super(message);
@@ -58,6 +69,7 @@ export class ApiError extends Error {
     this.retryAfter = options.retryAfter ?? null;
     this.isTimeout = Boolean(options.isTimeout);
     this.isNetwork = Boolean(options.isNetwork);
+    this.isAborted = Boolean(options.isAborted);
   }
 }
 
@@ -83,7 +95,9 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
   let code = `HTTP_${response.status}`;
   let serverMessage = '';
   try {
-    const body = (await response.json()) as { error?: { code?: string; message?: string; request_id?: string } };
+    const body = (await response.json()) as {
+      error?: { code?: string; message?: string; request_id?: string };
+    };
     if (body?.error) {
       code = body.error.code || code;
       serverMessage = body.error.message || '';
@@ -103,16 +117,33 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
 async function rawRequest<T>(
   path: string,
   init: RequestInit = {},
-  options: { timeoutMs?: number; retryOnTransientGet?: boolean } = {},
+  options: { timeoutMs?: number; retryOnTransientGet?: boolean; signal?: AbortSignal } = {},
 ): Promise<T> {
   const method = (init.method || 'GET').toUpperCase();
   const timeoutMs = options.timeoutMs ?? API_TIMEOUTS_MS.defaultGet;
   const maxAttempts = options.retryOnTransientGet && method === 'GET' ? 2 : 1;
+  const externalSignal = options.signal ?? init.signal ?? undefined;
 
   let lastErr: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (externalSignal?.aborted) {
+      throw new ApiError('Request cancelled.', {
+        status: 0,
+        code: 'REQUEST_ABORTED',
+        isAborted: true,
+      });
+    }
+
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
     try {
       const response = await fetch(`${getBase()}${path}`, {
         ...init,
@@ -136,7 +167,14 @@ async function rawRequest<T>(
       if (err instanceof ApiError) {
         throw err;
       }
-      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      if (externalSignal?.aborted && !timedOut) {
+        throw new ApiError('Request cancelled.', {
+          status: 0,
+          code: 'REQUEST_ABORTED',
+          isAborted: true,
+        });
+      }
+      const isAbort = timedOut || (err instanceof DOMException && err.name === 'AbortError');
       const wrapped = new ApiError(
         isAbort
           ? 'AIRWISE request timed out while waiting for the server.'
@@ -156,6 +194,7 @@ async function rawRequest<T>(
       throw wrapped;
     } finally {
       window.clearTimeout(timeout);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   }
   throw lastErr;
@@ -165,6 +204,7 @@ async function authenticatedRequest<T>(
   path: string,
   init: RequestInit = {},
   timeoutMs: number = API_TIMEOUTS_MS.authenticatedWrite,
+  signal?: AbortSignal,
 ): Promise<T> {
   if (!getBase()) {
     throw new ApiError('AIRWISE API base URL is not configured.', {
@@ -190,7 +230,7 @@ async function authenticatedRequest<T>(
           Authorization: `Bearer ${token}`,
         },
       },
-      { timeoutMs, retryOnTransientGet: false },
+      { timeoutMs, retryOnTransientGet: false, signal },
     );
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
@@ -206,7 +246,7 @@ async function authenticatedRequest<T>(
               Authorization: `Bearer ${token}`,
             },
           },
-          { timeoutMs, retryOnTransientGet: false },
+          { timeoutMs, retryOnTransientGet: false, signal },
         );
       }
     }
@@ -215,31 +255,31 @@ async function authenticatedRequest<T>(
 }
 
 export const api = {
-  health: () =>
+  health: (signal?: AbortSignal) =>
     rawRequest<{ status: 'ok'; api_version: string }>(
       '/api/v1/health',
       {},
-      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true },
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
     ),
-  summary: (lat: number, lon: number) =>
+  summary: (lat: number, lon: number, signal?: AbortSignal) =>
     rawRequest<AirSummary>(
       `/api/v1/air/summary?latitude=${lat}&longitude=${lon}`,
       {},
-      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true },
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
     ),
-  forecast: (lat: number, lon: number) =>
+  forecast: (lat: number, lon: number, hours: 24 | 48 | 72 = 24, signal?: AbortSignal) =>
     rawRequest<ForecastResponse>(
-      `/api/v1/air/forecast?latitude=${lat}&longitude=${lon}&hours=24`,
+      `/api/v1/air/forecast?latitude=${lat}&longitude=${lon}&hours=${hours}`,
       {},
-      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true },
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
     ),
-  plan: (body: unknown) =>
+  plan: (body: unknown, signal?: AbortSignal) =>
     rawRequest<PlanResponse>(
       '/api/v1/plan',
       { method: 'POST', body: JSON.stringify(body) },
-      { timeoutMs: API_TIMEOUTS_MS.defaultGet },
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, signal },
     ),
-  ask: async (body: unknown) => {
+  ask: async (body: unknown, signal?: AbortSignal) => {
     const token = await getAccessToken();
     return rawRequest<AssistantResponse>(
       '/api/v1/assistant/message',
@@ -248,16 +288,17 @@ export const api = {
         body: JSON.stringify(body),
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       },
-      { timeoutMs: API_TIMEOUTS_MS.assistant },
+      { timeoutMs: API_TIMEOUTS_MS.assistant, signal },
     );
   },
-  sources: () =>
+  sources: (signal?: AbortSignal) =>
     rawRequest<{
-      sources: { provider: string; status: string; note: string | null; last_success_at: string | null }[];
-    }>('/api/v1/source-status', {}, { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true }),
+      sources: SourceStatusItem[];
+    }>('/api/v1/source-status', {}, { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal }),
 
   me: {
-    getProfile: () => authenticatedRequest<CloudProfile>('/api/v1/me/profile', { method: 'GET' }),
+    getProfile: (signal?: AbortSignal) =>
+      authenticatedRequest<CloudProfile>('/api/v1/me/profile', { method: 'GET' }, API_TIMEOUTS_MS.authenticatedWrite, signal),
     createProfile: (body: { display_name?: string | null; locale?: 'en' | 'hi'; onboarding_completed?: boolean }) =>
       authenticatedRequest<CloudProfile>('/api/v1/me/profile', {
         method: 'POST',
@@ -268,7 +309,8 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(body),
       }),
-    getPreferences: () => authenticatedRequest<CloudPreferences>('/api/v1/me/preferences', { method: 'GET' }),
+    getPreferences: (signal?: AbortSignal) =>
+      authenticatedRequest<CloudPreferences>('/api/v1/me/preferences', { method: 'GET' }, API_TIMEOUTS_MS.authenticatedWrite, signal),
     updatePreferences: (body: {
       persona: string;
       budget_preference: string;
@@ -280,10 +322,19 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(body),
       }),
-    listAirChecks: (page = 0, pageSize = 20) =>
+    listAirChecks: (page = 0, pageSize = 20, signal?: AbortSignal) =>
       authenticatedRequest<{ items: CloudAirCheck[]; page: number; page_size: number; has_more: boolean }>(
         `/api/v1/me/air-checks?page=${page}&page_size=${pageSize}`,
         { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    getAirCheck: (id: string, signal?: AbortSignal) =>
+      authenticatedRequest<CloudAirCheck>(
+        `/api/v1/me/air-checks/${encodeURIComponent(id)}`,
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
       ),
     saveAirCheck: (city: City, summary: AirSummary) =>
       authenticatedRequest<CloudAirCheck>('/api/v1/me/air-checks', {
@@ -318,10 +369,19 @@ export const api = {
           })),
         }),
       }),
-    listPlans: (page = 0, pageSize = 20) =>
+    listPlans: (page = 0, pageSize = 20, signal?: AbortSignal) =>
       authenticatedRequest<{ items: CloudPlanItem[]; page: number; page_size: number; has_more: boolean }>(
         `/api/v1/me/plans?page=${page}&page_size=${pageSize}`,
         { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    getPlan: (id: string, signal?: AbortSignal) =>
+      authenticatedRequest<CloudPlanItem>(
+        `/api/v1/me/plans/${encodeURIComponent(id)}`,
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
       ),
     savePlan: (city: City, plan: PlanResponse) =>
       authenticatedRequest<CloudPlanItem>('/api/v1/me/plans', {
@@ -338,15 +398,18 @@ export const api = {
       authenticatedRequest<{ deleted: boolean; id: string }>(`/api/v1/me/plans/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       }),
-    listActions: (page = 0, pageSize = 20) =>
+    listActions: (page = 0, pageSize = 20, signal?: AbortSignal) =>
       authenticatedRequest<{ items: CloudActionItem[]; page: number; page_size: number; has_more: boolean }>(
         `/api/v1/me/actions?page=${page}&page_size=${pageSize}`,
         { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
       ),
     recordAction: (
       action: Action,
       ruleVersion: string,
-      status: 'saved' | 'started' | 'completed' | 'not_feasible' | 'dismissed',
+      status: ActionStatus,
+      reasonCode?: ActionReasonCode | null,
     ) =>
       authenticatedRequest<CloudActionItem>('/api/v1/me/actions', {
         method: 'POST',
@@ -356,17 +419,61 @@ export const api = {
           rule_version: ruleVersion.slice(0, 40),
           title_snapshot: action.title.slice(0, 180),
           status,
+          ...(reasonCode ? { reason_code: reasonCode } : {}),
         }),
       }),
-    getWeeklyReport: (tz = 'Asia/Kolkata') =>
-      authenticatedRequest<HistoryReport>(`/api/v1/me/reports/weekly?tz=${encodeURIComponent(tz)}`, {
-        method: 'GET',
+    updateAction: (actionRecordId: string, status: ActionStatus, reasonCode?: ActionReasonCode | null) =>
+      authenticatedRequest<CloudActionItem>(`/api/v1/me/actions/${encodeURIComponent(actionRecordId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status,
+          ...(reasonCode ? { reason_code: reasonCode } : {}),
+        }),
       }),
-    getMonthlyReport: (tz = 'Asia/Kolkata') =>
-      authenticatedRequest<HistoryReport>(`/api/v1/me/reports/monthly?tz=${encodeURIComponent(tz)}`, {
-        method: 'GET',
-      }),
-    getAiUsage: () => authenticatedRequest<AiUsageStatus>('/api/v1/me/ai-usage', { method: 'GET' }),
+    getSummaryReport: (days = 7, tz = 'Asia/Kolkata', signal?: AbortSignal) =>
+      authenticatedRequest<HistoryReport>(
+        `/api/v1/me/reports/summary?days=${days}&tz=${encodeURIComponent(tz)}`,
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    getWeeklyReport: (tz = 'Asia/Kolkata', signal?: AbortSignal) =>
+      authenticatedRequest<HistoryReport>(
+        `/api/v1/me/reports/weekly?tz=${encodeURIComponent(tz)}`,
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    getMonthlyReport: (tz = 'Asia/Kolkata', signal?: AbortSignal) =>
+      authenticatedRequest<HistoryReport>(
+        `/api/v1/me/reports/monthly?tz=${encodeURIComponent(tz)}`,
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    getTrendsReport: (days = 30, pollutant?: PollutantCode, tz = 'Asia/Kolkata', signal?: AbortSignal) =>
+      authenticatedRequest<TrendsReportResponse>(
+        `/api/v1/me/reports/trends?days=${days}&tz=${encodeURIComponent(tz)}${
+          pollutant ? `&pollutant=${encodeURIComponent(pollutant)}` : ''
+        }`,
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    getCoverageReport: (days = 30, tz = 'Asia/Kolkata', signal?: AbortSignal) =>
+      authenticatedRequest<CoverageReportResponse>(
+        `/api/v1/me/reports/coverage?days=${days}&tz=${encodeURIComponent(tz)}`,
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    getAiUsage: (signal?: AbortSignal) =>
+      authenticatedRequest<AiUsageStatus>(
+        '/api/v1/me/ai-usage',
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
   },
 };
 
@@ -409,7 +516,7 @@ export function demoPlan(type: 'demo' | 'unknown' = 'demo'): PlanResponse {
         timing: 'Before travel or outdoor activity',
         effort: 'low',
         cost_band: 'no_cost',
-        evidence_ids: [],
+        evidence_ids: ['E003'],
         limitations: ['AIRWISE demo mode does not establish whether outdoor air is clean or polluted.'],
       },
       {
@@ -419,7 +526,7 @@ export function demoPlan(type: 'demo' | 'unknown' = 'demo'): PlanResponse {
         timing: 'When cooking or using household combustion',
         effort: 'low',
         cost_band: 'no_cost',
-        evidence_ids: [],
+        evidence_ids: ['E011'],
         limitations: ['Indoor air has not been measured; household conditions differ.'],
       },
     ],
@@ -431,7 +538,8 @@ export function toPlanBody(
   budget: string,
   routine: string[],
   summary: AirSummary,
-  indoor: { cooking_or_combustion_present: boolean; visible_smoke: boolean; ventilation_limited: boolean },
+  indoor: IndoorContextState,
+  options?: { goals?: GoalCode[]; timeOfDay?: TimeOfDay | null },
 ) {
   return {
     persona,
@@ -443,5 +551,7 @@ export function toPlanBody(
     source_name: summary.source?.source_name ?? null,
     location_label: summary.location?.display_name ?? null,
     pollutants: summary.pollutants as Pollutant[],
+    ...(options?.goals && options.goals.length > 0 ? { goals: options.goals } : {}),
+    ...(options?.timeOfDay ? { time_of_day: options.timeOfDay } : {}),
   };
 }

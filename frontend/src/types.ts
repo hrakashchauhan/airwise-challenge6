@@ -1,5 +1,7 @@
+export type PollutantCode = 'pm2_5' | 'pm10' | 'no2' | 'o3' | 'so2' | 'co';
+
 export type Pollutant = {
-  pollutant: 'pm2_5' | 'pm10' | 'no2' | 'o3' | 'so2' | 'co';
+  pollutant: PollutantCode;
   value: number | null;
   unit: string | null;
   averaging_period: string | null;
@@ -7,10 +9,26 @@ export type Pollutant = {
   quality_note?: string | null;
 };
 
+export type DataKind =
+  | 'station_observation'
+  | 'model_forecast'
+  | 'model_estimate'
+  | 'demo_fixture';
+
+export type AirRecordType = 'observation' | 'forecast' | 'model_estimate' | 'demo';
+
+export type QualityStatus =
+  | 'valid'
+  | 'stale'
+  | 'partial'
+  | 'suspect'
+  | 'unavailable'
+  | 'demo';
+
 export type Source = {
   provider: string;
   source_name: string;
-  data_kind: 'station_observation' | 'model_forecast' | 'model_estimate' | 'demo_fixture';
+  data_kind: DataKind;
   model_name?: string | null;
   grid_resolution_km?: number | null;
   time_step_hours?: number | null;
@@ -20,13 +38,63 @@ export type Source = {
 
 export type AirSummary = {
   location: { latitude: number; longitude: number; display_name: string | null };
-  record_type: 'observation' | 'forecast' | 'model_estimate' | 'demo';
+  record_type: AirRecordType;
   source: Source;
   retrieved_at: string;
   valid_time: string | null;
   pollutants: Pollutant[];
-  quality_status?: 'valid' | 'stale' | 'partial' | 'suspect' | 'unavailable' | 'demo';
+  quality_status?: QualityStatus;
   limitations: string[];
+};
+
+export type PersonaCode =
+  | 'resident'
+  | 'student_commuter'
+  | 'outdoor_worker'
+  | 'caregiver'
+  | 'household_cook'
+  | 'older_adult';
+
+export type BudgetCode = 'no_cost' | 'low_cost' | 'flexible';
+
+export type RoutineActivity =
+  | 'commute'
+  | 'outdoor_work'
+  | 'school'
+  | 'cooking'
+  | 'exercise'
+  | 'caregiving'
+  | 'home';
+
+export type GoalCode =
+  | 'protect_children'
+  | 'safe_commute'
+  | 'cleaner_cooking'
+  | 'outdoor_fitness'
+  | 'reduce_dust'
+  | 'general_awareness';
+
+export type TimeOfDay = 'morning' | 'midday' | 'evening' | 'night';
+
+export type ActionStatus =
+  | 'saved'
+  | 'started'
+  | 'completed'
+  | 'not_feasible'
+  | 'dismissed';
+
+export type ActionReasonCode =
+  | 'time'
+  | 'cost'
+  | 'access'
+  | 'work_constraint'
+  | 'not_relevant'
+  | 'other';
+
+export type IndoorContextState = {
+  cooking_or_combustion_present: boolean;
+  visible_smoke: boolean;
+  ventilation_limited: boolean;
 };
 
 export type Action = {
@@ -35,7 +103,7 @@ export type Action = {
   why: string;
   timing: string;
   effort: 'low' | 'medium' | 'high';
-  cost_band: 'no_cost' | 'low_cost' | 'flexible';
+  cost_band: BudgetCode;
   evidence_ids: string[];
   limitations: string[];
   relevant_pollutant_or_condition?: string;
@@ -51,11 +119,16 @@ export type PlanResponse = {
   limitations: string[];
 };
 
+export type ForecastPoint = {
+  valid_time: string;
+  pollutants: Pollutant[];
+};
+
 export type ForecastResponse = {
   record_type: 'forecast' | 'model_estimate' | 'demo';
   source: Source;
   retrieved_at: string;
-  points: { valid_time: string; pollutants: Pollutant[] }[];
+  points: ForecastPoint[];
   limitations: string[];
 };
 
@@ -67,12 +140,31 @@ export type AssistantResponse = {
   fallback_reason?: string | null;
 };
 
+export type SourceStatusItem = {
+  provider: string;
+  status: 'available' | 'stale' | 'disabled' | 'unavailable' | 'demo';
+  note: string | null;
+  last_success_at: string | null;
+};
+
 export type City = {
   city: string;
   state: string;
   latitude: number;
   longitude: number;
   precision: string;
+};
+
+export type DeviceSavedPlace = {
+  id: string;
+  label: string;
+  city: string;
+  state: string;
+  latitude: number;
+  longitude: number;
+  precision: string;
+  isPrimary: boolean;
+  createdAt: string;
 };
 
 export type CloudProfile = {
@@ -127,14 +219,14 @@ export type CloudActionItem = {
   rule_id: string;
   rule_version: string;
   title_snapshot: string;
-  status: 'saved' | 'started' | 'completed' | 'not_feasible' | 'dismissed';
-  reason_code?: string | null;
+  status: ActionStatus;
+  reason_code?: ActionReasonCode | string | null;
   created_at?: string | null;
   status_updated_at: string;
 };
 
 export type PollutantTrendReport = {
-  pollutant: 'pm2_5' | 'pm10' | 'no2' | 'o3' | 'so2' | 'co';
+  pollutant: PollutantCode;
   status: 'comparable' | 'insufficient_data' | 'mixed_incompatible' | 'missing';
   comparable: boolean;
   unit?: string | null;
@@ -147,8 +239,28 @@ export type PollutantTrendReport = {
   min_value?: number | null;
   max_value?: number | null;
   delta?: number | null;
-  trend_direction: 'increasing' | 'decreasing' | 'stable' | 'insufficient_data' | 'not_comparable';
+  trend_direction:
+    | 'increasing'
+    | 'decreasing'
+    | 'stable'
+    | 'insufficient_data'
+    | 'not_comparable';
   note?: string | null;
+};
+
+export type ReportCoverage = {
+  days_requested: number;
+  days_with_checks: number;
+  days_with_live_checks: number;
+  missing_days_count: number;
+  coverage_percent: number;
+  total_checks: number;
+  live_checks: number;
+  demo_checks: number;
+  imported_checks: number;
+  low_data: boolean;
+  low_data_guidance?: string | null;
+  missing_data_warnings: string[];
 };
 
 export type HistoryReport = {
@@ -157,20 +269,7 @@ export type HistoryReport = {
   period_end: string;
   timezone: string;
   generated_at: string;
-  coverage: {
-    days_requested: number;
-    days_with_checks: number;
-    days_with_live_checks: number;
-    missing_days_count: number;
-    coverage_percent: number;
-    total_checks: number;
-    live_checks: number;
-    demo_checks: number;
-    imported_checks: number;
-    low_data: boolean;
-    low_data_guidance?: string | null;
-    missing_data_warnings: string[];
-  };
+  coverage: ReportCoverage;
   source_breakdown: { record_type: string; provider: string; count: number }[];
   pollutant_trends: PollutantTrendReport[];
   timeline: {
@@ -203,6 +302,27 @@ export type HistoryReport = {
   limitations: string[];
 };
 
+export type TrendsReportResponse = {
+  period_start: string;
+  period_end: string;
+  timezone: string;
+  generated_at: string;
+  coverage: ReportCoverage;
+  source_breakdown: { record_type: string; provider: string; count: number }[];
+  pollutant_trends: PollutantTrendReport[];
+  limitations: string[];
+};
+
+export type CoverageReportResponse = {
+  period_start: string;
+  period_end: string;
+  timezone: string;
+  generated_at: string;
+  coverage: ReportCoverage;
+  source_breakdown: { record_type: string; provider: string; count: number }[];
+  limitations: string[];
+};
+
 export type AiUsageStatus = {
   usage_date_utc: string;
   used_today: number;
@@ -212,3 +332,17 @@ export type AiUsageStatus = {
   per_minute_limit: number;
   ai_configured: boolean;
 };
+
+export type ConcentrationBand =
+  | 'lower'
+  | 'elevated'
+  | 'high'
+  | 'very_high'
+  | 'unknown';
+
+export type FreshnessState =
+  | 'fresh'
+  | 'delayed'
+  | 'stale'
+  | 'demo'
+  | 'unavailable';

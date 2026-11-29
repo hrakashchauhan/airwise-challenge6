@@ -1,0 +1,796 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { api, ApiError, demoPlan, demoSummary, isLiveConfigured, toPlanBody } from '../api';
+import {
+  clearRecentLocations,
+  isWelcomeDismissed,
+  markWelcomeDismissed,
+  pushRecentLocation,
+  readDeviceSavedPlaces,
+  readRecentLocations,
+  readStoredSelectedCity,
+  SUPPORTED_CITIES,
+  writeDeviceSavedPlaces,
+  writeStoredSelectedCity,
+} from '../domain/locations';
+import type { LocalSavedCheck } from '../supabase';
+import type {
+  ActionReasonCode,
+  AirSummary,
+  BudgetCode,
+  City,
+  DeviceSavedPlace,
+  ForecastResponse,
+  GoalCode,
+  IndoorContextState,
+  PersonaCode,
+  PlanResponse,
+  RoutineActivity,
+  SourceStatusItem,
+  TimeOfDay,
+} from '../types';
+import { useAuth } from './AuthContext';
+
+function readLocalChecks(): LocalSavedCheck[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('airwise-history') || '[]');
+    return Array.isArray(parsed) ? (parsed as LocalSavedCheck[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function defaultRoutinesForPersona(persona: PersonaCode): RoutineActivity[] {
+  switch (persona) {
+    case 'student_commuter':
+      return ['commute', 'school'];
+    case 'outdoor_worker':
+      return ['outdoor_work', 'commute'];
+    case 'household_cook':
+      return ['cooking', 'home'];
+    case 'caregiver':
+      return ['caregiving', 'home'];
+    case 'older_adult':
+      return ['home'];
+    default:
+      return ['home'];
+  }
+}
+
+function getInitialCity(): City {
+  const savedPlaces = readDeviceSavedPlaces();
+  const primary = savedPlaces.find((p) => p.isPrimary);
+  if (primary) {
+    return {
+      city: primary.city,
+      state: primary.state,
+      latitude: primary.latitude,
+      longitude: primary.longitude,
+      precision: primary.precision,
+    };
+  }
+  const stored = readStoredSelectedCity();
+  if (stored) return stored;
+  return SUPPORTED_CITIES.find((c) => c.city === 'Delhi') ?? SUPPORTED_CITIES[0];
+}
+
+type AirContextValue = {
+  city: City;
+  mode: 'live' | 'demo';
+  liveConfigured: boolean;
+  isOffline: boolean;
+  welcomeVisible: boolean;
+  summary: AirSummary;
+  forecast: ForecastResponse | null;
+  forecastHours: 24 | 48 | 72;
+  plan: PlanResponse;
+  sources: SourceStatusItem[];
+  sourceNote: string;
+  serviceStatus: string;
+  busy: boolean;
+  error: string;
+  announcement: string;
+  persona: PersonaCode;
+  budget: BudgetCode;
+  routines: RoutineActivity[];
+  goals: GoalCode[];
+  timeOfDay: TimeOfDay | null;
+  indoor: IndoorContextState;
+  doneActionIds: string[];
+  notFeasibleReasons: Record<string, ActionReasonCode>;
+  localSavedChecks: LocalSavedCheck[];
+  recentLocations: City[];
+  devicePlaces: DeviceSavedPlace[];
+  setMode: (next: 'live' | 'demo') => void;
+  selectCity: (next: City, options?: { announce?: boolean }) => void;
+  requestBrowserLocation: () => void;
+  dismissWelcome: () => void;
+  setForecastHours: (hours: 24 | 48 | 72) => void;
+  setPersona: (persona: PersonaCode) => void;
+  setBudget: (budget: BudgetCode) => void;
+  toggleRoutine: (routine: RoutineActivity) => void;
+  toggleGoal: (goal: GoalCode) => void;
+  setTimeOfDay: (tod: TimeOfDay | null) => void;
+  setIndoor: (next: IndoorContextState) => void;
+  toggleActionDone: (actionId: string) => void;
+  markActionNotFeasible: (actionId: string, reason: ActionReasonCode) => void;
+  saveCurrentAirCheck: () => Promise<void>;
+  saveCurrentDailyPlan: () => Promise<void>;
+  removeLocalCheck: (id: string) => void;
+  clearLocalChecks: () => void;
+  clearRecentLocationHistory: () => void;
+  addDevicePlace: (placeCity: City, customLabel?: string) => void;
+  setPrimaryDevicePlace: (id: string) => void;
+  renameDevicePlace: (id: string, nextLabel: string) => void;
+  removeDevicePlace: (id: string) => void;
+  refreshAll: () => void;
+  announce: (msg: string) => void;
+};
+
+const AirContext = createContext<AirContextValue | null>(null);
+
+export function AirProvider({ children }: { children: ReactNode }) {
+  const {
+    user,
+    cloudPreferences,
+    saveCloudAirCheck,
+    saveCloudPlan,
+    recordCloudAction,
+  } = useAuth();
+
+  const liveConfigured = isLiveConfigured();
+  const [city, setCity] = useState<City>(() => getInitialCity());
+  const [mode, setMode] = useState<'live' | 'demo'>(() => (liveConfigured ? 'live' : 'demo'));
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false,
+  );
+  const [welcomeVisible, setWelcomeVisible] = useState<boolean>(() => !isWelcomeDismissed());
+
+  const [summary, setSummary] = useState<AirSummary>(() =>
+    demoSummary(city.city, city.latitude, city.longitude),
+  );
+  const [forecast, setForecast] = useState<ForecastResponse | null>(null);
+  const [forecastHours, setForecastHours] = useState<24 | 48 | 72>(24);
+  const [plan, setPlan] = useState<PlanResponse>(() => demoPlan());
+  const [sources, setSources] = useState<SourceStatusItem[]>([]);
+  const [sourceNote, setSourceNote] = useState('');
+  const [serviceStatus, setServiceStatus] = useState<string>(() =>
+    liveConfigured ? 'Checking AIRWISE API…' : '',
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [announcement, setAnnouncement] = useState('');
+
+  const [persona, setPersonaState] = useState<PersonaCode>('resident');
+  const [budget, setBudget] = useState<BudgetCode>('no_cost');
+  const [routines, setRoutines] = useState<RoutineActivity[]>(() =>
+    defaultRoutinesForPersona('resident'),
+  );
+  const [goals, setGoals] = useState<GoalCode[]>(['general_awareness']);
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay | null>(null);
+  const [indoor, setIndoor] = useState<IndoorContextState>({
+    cooking_or_combustion_present: false,
+    visible_smoke: false,
+    ventilation_limited: false,
+  });
+
+  const [doneActionIds, setDoneActionIds] = useState<string[]>([]);
+  const [notFeasibleReasons, setNotFeasibleReasons] = useState<Record<string, ActionReasonCode>>(
+    {},
+  );
+  const [localSavedChecks, setLocalSavedChecks] = useState<LocalSavedCheck[]>(() =>
+    readLocalChecks(),
+  );
+  const [recentLocations, setRecentLocations] = useState<City[]>(() => readRecentLocations());
+  const [devicePlaces, setDevicePlaces] = useState<DeviceSavedPlace[]>(() =>
+    readDeviceSavedPlaces(),
+  );
+
+  const wasSignedInRef = useRef(Boolean(user));
+
+  // Sync preferences when cloudPreferences hydrates, and reset on sign-out
+  useEffect(() => {
+    if (!user && wasSignedInRef.current) {
+      wasSignedInRef.current = false;
+      setPersonaState('resident');
+      setBudget('no_cost');
+      setRoutines(defaultRoutinesForPersona('resident'));
+      setGoals(['general_awareness']);
+      setDoneActionIds([]);
+      setNotFeasibleReasons({});
+      return;
+    }
+    if (user) {
+      wasSignedInRef.current = true;
+    }
+    if (!cloudPreferences) return;
+    const validPersonas: PersonaCode[] = [
+      'resident',
+      'student_commuter',
+      'outdoor_worker',
+      'caregiver',
+      'household_cook',
+      'older_adult',
+    ];
+    const nextPersona = validPersonas.includes(cloudPreferences.persona as PersonaCode)
+      ? (cloudPreferences.persona as PersonaCode)
+      : 'resident';
+    setPersonaState(nextPersona);
+
+    const validBudgets: BudgetCode[] = ['no_cost', 'low_cost', 'flexible'];
+    if (validBudgets.includes(cloudPreferences.budget_preference as BudgetCode)) {
+      setBudget(cloudPreferences.budget_preference as BudgetCode);
+    }
+    if (Array.isArray(cloudPreferences.routine) && cloudPreferences.routine.length > 0) {
+      setRoutines(cloudPreferences.routine as RoutineActivity[]);
+    } else {
+      setRoutines(defaultRoutinesForPersona(nextPersona));
+    }
+    if (Array.isArray(cloudPreferences.goals) && cloudPreferences.goals.length > 0) {
+      setGoals(cloudPreferences.goals as GoalCode[]);
+    }
+  }, [cloudPreferences]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const setPersona = useCallback((next: PersonaCode) => {
+    setPersonaState(next);
+    setRoutines(defaultRoutinesForPersona(next));
+  }, []);
+
+  const toggleRoutine = useCallback((item: RoutineActivity) => {
+    setRoutines((prev) =>
+      prev.includes(item) ? prev.filter((x) => x !== item) : [...prev, item],
+    );
+  }, []);
+
+  const toggleGoal = useCallback((item: GoalCode) => {
+    setGoals((prev) =>
+      prev.includes(item) ? prev.filter((x) => x !== item) : [...prev, item],
+    );
+  }, []);
+
+  // Keep latest planning inputs in a ref so in-flight summary fetches always plan with freshest hydrated preferences
+  const planInputsRef = useRef({ persona, budget, routines, goals, timeOfDay, indoor });
+  planInputsRef.current = { persona, budget, routines, goals, timeOfDay, indoor };
+
+  // Track active AbortController to prevent out-of-order responses overwriting newer selections
+  const activeFetchController = useRef<AbortController | null>(null);
+
+  const checkHealthAndSources = useCallback(() => {
+    if (!isLiveConfigured()) return;
+    setServiceStatus('Checking AIRWISE API…');
+    api
+      .health()
+      .then((r) => {
+        if (r && r.status === 'ok' && r.api_version) {
+          setServiceStatus(`API connected · v${r.api_version}`);
+        } else {
+          setServiceStatus('AIRWISE API unavailable');
+        }
+      })
+      .catch(() => setServiceStatus('AIRWISE API unavailable'));
+
+    api
+      .sources()
+      .then((r) => {
+        setSources(r.sources);
+        const enabled = r.sources.filter(
+          (s) => s.status === 'available' || s.status === 'stale',
+        );
+        setSourceNote(
+          enabled.length
+            ? `${enabled.length} environmental source${enabled.length === 1 ? '' : 's'} active.`
+            : 'No live environmental source is currently enabled.',
+        );
+      })
+      .catch(() => setSourceNote('Source status is unavailable.'));
+  }, []);
+
+  useEffect(() => {
+    checkHealthAndSources();
+  }, [checkHealthAndSources]);
+
+  const loadEnvironmentalContext = useCallback(
+    async (targetCity: City, targetMode: 'live' | 'demo', hours: 24 | 48 | 72) => {
+      activeFetchController.current?.abort();
+      const controller = new AbortController();
+      activeFetchController.current = controller;
+
+      setBusy(true);
+      setError('');
+
+      if (targetMode === 'demo' || !isLiveConfigured()) {
+        const fixture = demoSummary(targetCity.city, targetCity.latitude, targetCity.longitude);
+        setSummary(fixture);
+        setForecast(null);
+        setPlan(demoPlan());
+        setSourceNote('Demo mode active. No live source connection is used.');
+        setBusy(false);
+        return;
+      }
+
+      try {
+        const summaryData = await api.summary(
+          targetCity.latitude,
+          targetCity.longitude,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        setSummary(summaryData);
+
+        const latestInputs = planInputsRef.current;
+        const [forecastResult, planResult] = await Promise.allSettled([
+          api.forecast(targetCity.latitude, targetCity.longitude, hours, controller.signal),
+          api.plan(
+            toPlanBody(
+              latestInputs.persona,
+              latestInputs.budget,
+              latestInputs.routines,
+              summaryData,
+              latestInputs.indoor,
+              {
+                goals: latestInputs.goals,
+                timeOfDay: latestInputs.timeOfDay,
+              },
+            ),
+            controller.signal,
+          ),
+        ]);
+
+        if (controller.signal.aborted) return;
+
+        if (forecastResult.status === 'fulfilled') {
+          setForecast(forecastResult.value);
+        } else {
+          setForecast(null);
+        }
+
+        if (planResult.status === 'fulfilled') {
+          setPlan(planResult.value);
+        } else {
+          setPlan(demoPlan('unknown'));
+          setError('Air data loaded, but the plan service is unavailable. Showing general preparedness.');
+        }
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof ApiError && err.isAborted)) {
+          return;
+        }
+        setSummary(demoSummary(targetCity.city, targetCity.latitude, targetCity.longitude));
+        setForecast(null);
+        setPlan(demoPlan());
+        const baseMessage =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim().replace(/\.+$/, '')
+            : 'AIRWISE service is unavailable';
+        setError(`${baseMessage}. Showing the labelled demo state.`);
+        setSourceNote('Live data could not be loaded.');
+      } finally {
+        if (activeFetchController.current === controller) {
+          setBusy(false);
+        }
+      }
+    },
+    [budget, goals, indoor, persona, routines, timeOfDay],
+  );
+
+  // Trigger initial & city/mode/hours load
+  useEffect(() => {
+    void loadEnvironmentalContext(city, mode, forecastHours);
+    return () => {
+      activeFetchController.current?.abort();
+    };
+  }, [city, mode, forecastHours]);
+
+  // Recompute deterministic plan when planning inputs change in live mode (debounced)
+  const isFirstPlanRender = useRef(true);
+  useEffect(() => {
+    if (isFirstPlanRender.current) {
+      isFirstPlanRender.current = false;
+      return;
+    }
+    if (!isLiveConfigured() || mode !== 'live' || summary.record_type === 'demo') {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      api
+        .plan(
+          toPlanBody(persona, budget, routines, summary, indoor, {
+            goals,
+            timeOfDay,
+          }),
+          controller.signal,
+        )
+        .then((computed) => {
+          if (!controller.signal.aborted) {
+            setPlan(computed);
+          }
+        })
+        .catch(() => {
+          // Keep existing plan if transient recompute fails
+        });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [persona, budget, routines, goals, timeOfDay, indoor]);
+
+  const dismissWelcome = useCallback(() => {
+    markWelcomeDismissed();
+    setWelcomeVisible(false);
+  }, []);
+
+  const selectCity = useCallback((next: City, options?: { announce?: boolean }) => {
+    setCity(next);
+    writeStoredSelectedCity(next);
+    setRecentLocations(pushRecentLocation(next));
+    markWelcomeDismissed();
+    setWelcomeVisible(false);
+    if (options?.announce !== false) {
+      setAnnouncement(`Selected ${next.city}, ${next.state}.`);
+    }
+  }, []);
+
+  const requestBrowserLocation = useCallback(() => {
+    if (!navigator.geolocation) {
+      setAnnouncement('Browser geolocation is not available. Choose a city manually instead.');
+      return;
+    }
+    setAnnouncement('Waiting for browser location permission…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const picked: City = {
+          city: 'Approximate location',
+          state: 'Browser location',
+          latitude: Math.round(pos.coords.latitude * 10_000) / 10_000,
+          longitude: Math.round(pos.coords.longitude * 10_000) / 10_000,
+          precision: 'browser_approximate',
+        };
+        selectCity(picked, { announce: false });
+        setAnnouncement(
+          'Approximate location selected. Coordinates are used to request air context and are not stored unless you save a check.',
+        );
+      },
+      (err) => {
+        setAnnouncement(
+          err.code === 1
+            ? 'Location permission was declined. You can search or select any city manually.'
+            : 'Could not determine browser location. You can search or select a city manually.',
+        );
+      },
+      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 },
+    );
+  }, [selectCity]);
+
+  const toggleActionDone = useCallback(
+    (actionId: string) => {
+      const nextCompleted = !doneActionIds.includes(actionId);
+      setDoneActionIds((prev) =>
+        nextCompleted ? [...prev, actionId] : prev.filter((id) => id !== actionId),
+      );
+      if (nextCompleted) {
+        setNotFeasibleReasons((prev) => {
+          const copy = { ...prev };
+          delete copy[actionId];
+          return copy;
+        });
+      }
+      const action = plan.actions.find((a) => a.id === actionId);
+      if (action) {
+        void recordCloudAction(
+          action,
+          plan.rule_version,
+          nextCompleted ? 'completed' : 'saved',
+          null,
+        );
+      }
+    },
+    [doneActionIds, plan.actions, plan.rule_version, recordCloudAction],
+  );
+
+  const markActionNotFeasible = useCallback(
+    (actionId: string, reason: ActionReasonCode) => {
+      setDoneActionIds((prev) => prev.filter((id) => id !== actionId));
+      setNotFeasibleReasons((prev) => ({ ...prev, [actionId]: reason }));
+      const action = plan.actions.find((a) => a.id === actionId);
+      if (action) {
+        void recordCloudAction(action, plan.rule_version, 'not_feasible', reason);
+      }
+      setAnnouncement('Recorded action as not feasible for your context.');
+    },
+    [plan.actions, plan.rule_version, recordCloudAction],
+  );
+
+  const saveCurrentAirCheck = useCallback(async () => {
+    if (user) {
+      const ok = await saveCloudAirCheck(city, summary);
+      if (ok) {
+        setAnnouncement(`Air check for ${city.city} saved to your account.`);
+      }
+      return;
+    }
+    const item: LocalSavedCheck = {
+      id:
+        globalThis.crypto?.randomUUID?.() ??
+        `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      city: city.city,
+      savedAt: new Date().toISOString(),
+      mode,
+      actions: [...doneActionIds],
+    };
+    const next = [item, ...localSavedChecks].slice(0, 50);
+    try {
+      localStorage.setItem('airwise-history', JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+    setLocalSavedChecks(next);
+    setAnnouncement(`Air check for ${city.city} saved on this device.`);
+  }, [city, doneActionIds, localSavedChecks, mode, saveCloudAirCheck, summary, user]);
+
+  const saveCurrentDailyPlan = useCallback(async () => {
+    if (!user) {
+      setAnnouncement(
+        'Sign in to save daily plan snapshots across devices, or save an air check on this browser.',
+      );
+      return;
+    }
+    const ok = await saveCloudPlan(city, plan);
+    if (ok) {
+      setAnnouncement(`Daily plan for ${city.city} saved to your account.`);
+    }
+  }, [city, plan, saveCloudPlan, user]);
+
+  const removeLocalCheck = useCallback(
+    (id: string) => {
+      const next = localSavedChecks.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem('airwise-history', JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      setLocalSavedChecks(next);
+      setAnnouncement('Removed saved check from this device.');
+    },
+    [localSavedChecks],
+  );
+
+  const clearLocalChecks = useCallback(() => {
+    try {
+      localStorage.removeItem('airwise-history');
+    } catch {
+      // Ignore
+    }
+    setLocalSavedChecks([]);
+    setAnnouncement('Cleared all saved checks from this device.');
+  }, []);
+
+  const clearRecentLocationHistory = useCallback(() => {
+    clearRecentLocations();
+    setRecentLocations([]);
+    setAnnouncement('Cleared recent location searches.');
+  }, []);
+
+  const addDevicePlace = useCallback(
+    (placeCity: City, customLabel?: string) => {
+      const existing = devicePlaces.find(
+        (p) =>
+          p.city.toLowerCase() === placeCity.city.toLowerCase() &&
+          Math.abs(p.latitude - placeCity.latitude) < 0.01 &&
+          Math.abs(p.longitude - placeCity.longitude) < 0.01,
+      );
+      if (existing) {
+        setAnnouncement(`${existing.label} is already in Saved Places on this browser.`);
+        return;
+      }
+      const nextPlace: DeviceSavedPlace = {
+        id:
+          globalThis.crypto?.randomUUID?.() ??
+          `place-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        label: (customLabel?.trim() || placeCity.city).slice(0, 60),
+        city: placeCity.city,
+        state: placeCity.state,
+        latitude: placeCity.latitude,
+        longitude: placeCity.longitude,
+        precision: placeCity.precision,
+        isPrimary: devicePlaces.length === 0,
+        createdAt: new Date().toISOString(),
+      };
+      const updated = [...devicePlaces, nextPlace].slice(0, 20);
+      setDevicePlaces(updated);
+      writeDeviceSavedPlaces(updated);
+      setAnnouncement(`Pinned ${nextPlace.label} on this browser.`);
+    },
+    [devicePlaces],
+  );
+
+  const setPrimaryDevicePlace = useCallback(
+    (id: string) => {
+      const updated = devicePlaces.map((p) => ({
+        ...p,
+        isPrimary: p.id === id,
+      }));
+      setDevicePlaces(updated);
+      writeDeviceSavedPlaces(updated);
+      const chosen = updated.find((p) => p.id === id);
+      if (chosen) {
+        selectCity(
+          {
+            city: chosen.city,
+            state: chosen.state,
+            latitude: chosen.latitude,
+            longitude: chosen.longitude,
+            precision: chosen.precision,
+          },
+          { announce: false },
+        );
+        setAnnouncement(`${chosen.label} set as primary place on this browser.`);
+      }
+    },
+    [devicePlaces, selectCity],
+  );
+
+  const renameDevicePlace = useCallback(
+    (id: string, nextLabel: string) => {
+      const trimmed = nextLabel.trim().slice(0, 60);
+      if (!trimmed) return;
+      const updated = devicePlaces.map((p) =>
+        p.id === id ? { ...p, label: trimmed } : p,
+      );
+      setDevicePlaces(updated);
+      writeDeviceSavedPlaces(updated);
+      setAnnouncement(`Renamed place to ${trimmed}.`);
+    },
+    [devicePlaces],
+  );
+
+  const removeDevicePlace = useCallback(
+    (id: string) => {
+      const remaining = devicePlaces.filter((p) => p.id !== id);
+      if (remaining.length > 0 && !remaining.some((p) => p.isPrimary)) {
+        remaining[0] = { ...remaining[0], isPrimary: true };
+      }
+      setDevicePlaces(remaining);
+      writeDeviceSavedPlaces(remaining);
+      setAnnouncement('Removed place from this browser.');
+    },
+    [devicePlaces],
+  );
+
+  const refreshAll = useCallback(() => {
+    setAnnouncement(`Refreshing air context for ${city.city}.`);
+    checkHealthAndSources();
+    void loadEnvironmentalContext(city, mode, forecastHours);
+  }, [checkHealthAndSources, city, forecastHours, loadEnvironmentalContext, mode]);
+
+  const value = useMemo<AirContextValue>(
+    () => ({
+      city,
+      mode,
+      liveConfigured,
+      isOffline,
+      welcomeVisible,
+      summary,
+      forecast,
+      forecastHours,
+      plan,
+      sources,
+      sourceNote,
+      serviceStatus,
+      busy,
+      error,
+      announcement,
+      persona,
+      budget,
+      routines,
+      goals,
+      timeOfDay,
+      indoor,
+      doneActionIds,
+      notFeasibleReasons,
+      localSavedChecks,
+      recentLocations,
+      devicePlaces,
+      setMode,
+      selectCity,
+      requestBrowserLocation,
+      dismissWelcome,
+      setForecastHours,
+      setPersona,
+      setBudget,
+      toggleRoutine,
+      toggleGoal,
+      setTimeOfDay,
+      setIndoor,
+      toggleActionDone,
+      markActionNotFeasible,
+      saveCurrentAirCheck,
+      saveCurrentDailyPlan,
+      removeLocalCheck,
+      clearLocalChecks,
+      clearRecentLocationHistory,
+      addDevicePlace,
+      setPrimaryDevicePlace,
+      renameDevicePlace,
+      removeDevicePlace,
+      refreshAll,
+      announce: setAnnouncement,
+    }),
+    [
+      addDevicePlace,
+      announcement,
+      budget,
+      busy,
+      city,
+      clearLocalChecks,
+      clearRecentLocationHistory,
+      devicePlaces,
+      dismissWelcome,
+      doneActionIds,
+      error,
+      forecast,
+      forecastHours,
+      goals,
+      indoor,
+      isOffline,
+      liveConfigured,
+      localSavedChecks,
+      markActionNotFeasible,
+      mode,
+      notFeasibleReasons,
+      persona,
+      plan,
+      recentLocations,
+      refreshAll,
+      removeDevicePlace,
+      removeLocalCheck,
+      renameDevicePlace,
+      requestBrowserLocation,
+      routines,
+      saveCurrentAirCheck,
+      saveCurrentDailyPlan,
+      selectCity,
+      serviceStatus,
+      setPersona,
+      setPrimaryDevicePlace,
+      sourceNote,
+      sources,
+      summary,
+      timeOfDay,
+      toggleActionDone,
+      toggleGoal,
+      toggleRoutine,
+      welcomeVisible,
+    ],
+  );
+
+  return <AirContext.Provider value={value}>{children}</AirContext.Provider>;
+}
+
+export function useAir(): AirContextValue {
+  const ctx = useContext(AirContext);
+  if (!ctx) {
+    throw new Error('useAir must be used inside AirProvider.');
+  }
+  return ctx;
+}
