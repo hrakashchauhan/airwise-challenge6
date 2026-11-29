@@ -136,7 +136,8 @@ backend/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port
 - **CORS Update (`backend/app/main.py`):** Added `"Authorization"` to `allow_headers` (`["Content-Type", "X-Request-ID", "Authorization"]`) while preserving strict `CORS_ORIGINS` allowlist and `allow_credentials=False`.
 - **ES256 JWT Test (`backend/tests/test_security_and_logging.py`):** Verified `SupabaseJWTVerifier` against `ES256` tokens (matching live Supabase project `xvwmvolauhtfslylvfmc` JWKS `alg: ES256`).
 - **Migration & Live RLS Script Created (Not Applied Yet):**
-  - `supabase/migrations/20261129000001_identity_history_schema.sql` (exact copy of `schemas/001_identity_history_schema.sql`, awaiting user approval to apply to `xvwmvolauhtfslylvfmc`).
+  - `supabase/migrations/20261129000001_identity_history_schema.sql` (streamlined to strictly the 5 implemented tables: `profiles`, `user_preferences`, `air_check_history`, `plan_history`, `action_history`, with `auth.uid()` RLS policies; awaiting user approval to apply to `xvwmvolauhtfslylvfmc`).
   - `backend/scripts/verify_live_rls.py` (standalone two-user live RLS verification script using env vars only).
+- **Render Blueprint (`ops/backend/render.yaml` & `AIRWISE_APP/render.yaml`):** Updated to deploy BOTH `airwise-api` (Python FastAPI) and `airwise-web` (Vite static site) on Render.
 - **Latest Backend Pytest Run:** `backend/.venv/bin/pytest backend/tests -c backend/pyproject.toml -v` -> Exit `0`, **`21 passed, 2 warnings in 1.59s`** (plus `ES256` assertion verified inside `test_supabase_jwt_verifier_fails_closed_and_enforces_ownership`).
 - **Latest Local Full-Stack E2E Smoke Test:** Uvicorn (`127.0.0.1:8000`) + Vite preview (`127.0.0.1:5173`) -> `FRONTEND_PREVIEW: 200`, `CORS_CHECK: PASS`, `LIVE_E2E_ALL_6_ENDPOINTS: PASS | SUPABASE_JWKS_KEYS: 1`.

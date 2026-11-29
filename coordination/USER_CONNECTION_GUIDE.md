@@ -1,0 +1,84 @@
+# AIRWISE — Step-by-Step User Connection & Deployment Guide
+
+Follow these steps **in order**. Never paste secrets, passwords, or API keys into chat or commit them to Git.
+
+---
+
+## Step 1. GitHub CLI Authentication (Completed / Verify)
+- **Command:** `gh auth status`
+- **If ever logged out:** run `gh auth login`, choose `GitHub.com` → `HTTPS` → `Login with a web browser`.
+- **Success check:** Shows `Logged in to github.com account hrakashchauhan` with `repo` and `workflow` scopes.
+
+## Step 2. Repository Review & CI Checks
+- **Repository:** `https://github.com/hrakashchauhan/airwise-challenge6` (private by default until competition submission).
+- **Menu:** GitHub repository page → **Actions** tab → latest `AIRWISE CI` workflow run.
+- **Success check:** `frontend` (`typecheck`, `test`, `build`, bundle secret scan), `backend` (`pytest` + OpenAPI parity + repo size < 9 MB), and `secret-scan` all show green checkmarks.
+- **If it fails:** Open the failing job log on GitHub Actions and share the error text (never secret values) with AGY.
+
+## Step 3. Render Account Connection & Blueprint Deployment (Backend + Frontend)
+- **URL:** `https://dashboard.render.com/blueprints`
+- **Page / Menu:** Click **New Blueprint Instance** → connect GitHub account `hrakashchauhan` → select `airwise-challenge6` (`main` branch, uses root `render.yaml`).
+- **Services created (Free tier):**
+  1. `airwise-api` (Python FastAPI web service)
+  2. `airwise-web` (React/Vite static site)
+- **Fields to enter during Blueprint setup (or immediately after first deploy under each service's *Environment* tab):**
+  - On **`airwise-web` → Environment**:
+    - `VITE_API_BASE_URL`: `https://<your-airwise-api>.onrender.com` (copy exact URL from `airwise-api` service header; no trailing slash)
+    - `VITE_SUPABASE_URL`: `https://xvwmvolauhtfslylvfmc.supabase.co`
+    - `VITE_SUPABASE_PUBLISHABLE_KEY`: your project's `sb_publishable_...` key from Supabase **Project Settings → API Keys**
+  - On **`airwise-api` → Environment**:
+    - `CORS_ORIGINS`: `https://<your-airwise-web>.onrender.com` (exact Render static site URL, no wildcard `*`)
+- **Trigger rebuild after setting `VITE_*` variables:** On `airwise-web` → **Manual Deploy → Clear build cache & deploy**.
+- **Success check:** `https://<your-airwise-api>.onrender.com/api/v1/health` returns `{"status":"ok","api_version":"1.0.0"}`, and `https://<your-airwise-web>.onrender.com` loads the AIRWISE dashboard with `API connected · v1.0.0`.
+- **If it fails:** Check **Logs** on the failing Render service and confirm `CORS_ORIGINS` and `VITE_API_BASE_URL` match the exact `https://...onrender.com` URLs without trailing slashes.
+
+## Step 4. Supabase CLI Authentication & Project Linking (Optional CLI Path)
+- **Project Ref:** `xvwmvolauhtfslylvfmc` (`https://xvwmvolauhtfslylvfmc.supabase.co`)
+- **Commands (official interactive login — never paste access tokens in chat):**
+  ```bash
+  npx supabase login
+  npx supabase link --project-ref xvwmvolauhtfslylvfmc
+  ```
+- **Success check:** `npx supabase migration list` connects cleanly and shows remote migration history.
+
+## Step 5. Production Migration Approval & Execution
+- **Dashboard URL:** `https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/sql/new`
+- **Pre-check:** First inspect **Table Editor** (`https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/editor`) to confirm existing tables/data so nothing unexpected is overwritten.
+- **SQL to apply (after your explicit approval):** `supabase/migrations/20261129000001_identity_history_schema.sql` (5 tables: `profiles`, `user_preferences`, `air_check_history`, `plan_history`, `action_history` + `auth.uid()` RLS policies).
+- **Success check:** Query runs with `Success. No rows returned` and all 5 tables show **RLS Enabled** in Table Editor.
+- **If it fails:** Copy the PostgreSQL error message (no passwords) and do **not** run `db reset`.
+
+## Step 6. Supabase Custom SMTP Setup (For Public Registration)
+- **Dashboard URL:** `https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/auth/smtp`
+- **Recommended provider:** Resend (`https://resend.com`) with a verified domain, or keep Guest Mode active if you do not have a domain yet.
+- **Fields:** Enable Custom SMTP → enter Resend SMTP host (`smtp.resend.com`), port (`465` or `587`), username (`resend`), SMTP password/API key (entered directly in Supabase Dashboard), and verified sender email.
+- **Success check:** Test sign-up delivers a confirmation email to an external inbox.
+
+## Step 7. Supabase Auth Redirect Configuration
+- **Dashboard URL:** `https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/auth/url-configuration`
+- **Site URL:** `https://<your-airwise-web>.onrender.com`
+- **Redirect URLs (add both):**
+  - `http://localhost:5173`
+  - `https://<your-airwise-web>.onrender.com`
+- **Success check:** Email confirmation and password reset links redirect back to `airwise-web` cleanly without invalid-redirect errors.
+
+## Step 8. Environment Variable Locations Summary
+- **Local untracked files (gitignored):** root `.env` (for backend), `frontend/.env.local` (for frontend).
+- **Render Dashboard:** `airwise-api → Environment` (server-side only) and `airwise-web → Environment` (public `VITE_*` only — **never** put `SUPABASE_SERVICE_ROLE_KEY`, DB password, `OPENAI_API_KEY`, or `OPENAQ_API_KEY` in `VITE_*` or `airwise-web`).
+
+## Step 9. Secure API Key Rotation (Compromised Keys)
+- **OpenAI:** `https://platform.openai.com/api-keys` — revoke the old project key pasted in chat; generate a new restricted key only if you want `OPENAI_CHAT_ENABLED=true` on `airwise-api` (with spend limit set at `https://platform.openai.com/usage`). Set `OPENAI_API_KEY` and `OPENAI_MODEL=gpt-4.1-mini` only inside Render `airwise-api → Environment` or local `.env`.
+- **OpenAQ:** `https://explore.openaq.org` — revoke/regenerate the exposed key if needed; keep `AIRWISE_ENABLE_OPENAQ=false` until an OpenAQ adapter is enabled and verified.
+
+## Step 10. Two-User RLS & Live Production Verification
+1. Create two separate test accounts (`User A` and `User B`) in the deployed app (or Supabase Auth Users dashboard) and confirm both emails.
+2. Run the live two-user RLS isolation check locally (passing credentials via temporary shell env vars, never committed):
+   ```bash
+   SUPABASE_URL="https://xvwmvolauhtfslylvfmc.supabase.co" \
+   SUPABASE_PUBLISHABLE_KEY="<your-publishable-key>" \
+   TEST_USER_A_EMAIL="<user-a>" TEST_USER_A_PASSWORD="<pass-a>" \
+   TEST_USER_B_EMAIL="<user-b>" TEST_USER_B_PASSWORD="<pass-b>" \
+   backend/.venv/bin/python backend/scripts/verify_live_rls.py
+   ```
+   Expected: `PASS: Live Supabase two-user RLS isolation verified.`
+3. Verify in browser on `https://<your-airwise-web>.onrender.com`: guest mode, live Open-Meteo CAMS forecast + provenance, plan & indoor helper, sign-up/login/logout/password reset, saved checks/plans persistence after refresh, mobile viewport, and zero browser console errors.
