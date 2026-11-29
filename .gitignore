@@ -51,3 +51,4 @@ artifacts/
 
 # Local-only generated UI concept references; never include in public app repo
 .airwise-reference-only/
+*.tsbuildinfo
