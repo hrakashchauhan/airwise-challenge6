@@ -3,7 +3,8 @@ info:
   title: AIRWISE Challenge 6 API
   version: 1.0.0
   description: >-
-    Minimal frozen contract for the six-hour India-first air-quality assistant sprint.
+    Additive OpenAPI contract for AIRWISE public environmental endpoints and
+    authenticated user-scoped persistence, history, and report endpoints.
     Live model forecasts, station observations and demo fixtures must remain distinguishable.
 servers:
   - url: http://localhost:8000
@@ -101,6 +102,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AssistantResponse' }
+        '401': { description: Invalid Bearer token when Authorization header is supplied }
         '429': { description: Rate limit reached }
         '503': { description: AI not configured or unavailable }
   /api/v1/source-status:
@@ -113,7 +115,456 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SourceStatusResponse' }
+
+  /api/v1/me/profile:
+    get:
+      summary: Get authenticated user profile
+      operationId: getMyProfile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfileResponse' }
+        '401': { description: Authentication required or invalid }
+        '404': { description: Profile not found }
+        '503': { description: Auth or database unavailable }
+    post:
+      summary: Create authenticated user profile if missing
+      operationId: createMyProfile
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserProfileCreateRequest' }
+      responses:
+        '201':
+          description: Created profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfileResponse' }
+        '401': { description: Authentication required or invalid }
+        '409': { description: Profile already exists }
+    patch:
+      summary: Update authenticated user profile
+      operationId: updateMyProfile
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserProfileUpdateRequest' }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfileResponse' }
+        '401': { description: Authentication required or invalid }
+        '404': { description: Profile not found }
+
+  /api/v1/me/preferences:
+    get:
+      summary: Get authenticated user preferences
+      operationId: getMyPreferences
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: User preferences
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserPreferencesResponse' }
+        '401': { description: Authentication required or invalid }
+    put:
+      summary: Update or create authenticated user preferences
+      operationId: updateMyPreferences
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserPreferencesUpdateRequest' }
+      responses:
+        '200':
+          description: Saved user preferences
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserPreferencesResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/air-checks:
+    post:
+      summary: Save an air-quality check snapshot
+      operationId: createAirCheck
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SaveAirCheckRequest' }
+      responses:
+        '201':
+          description: Saved air check
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AirCheckHistoryItem' }
+        '401': { description: Authentication required or invalid }
+    get:
+      summary: List saved air-quality checks
+      operationId: listAirChecks
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: page
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 500, default: 0 }
+        - in: query
+          name: page_size
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - in: query
+          name: days
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 365 }
+      responses:
+        '200':
+          description: Paginated air checks
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AirCheckListResponse' }
+        '401': { description: Authentication required or invalid }
+    delete:
+      summary: Clear all saved air-quality checks for authenticated user
+      operationId: clearAirChecks
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Delete count summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeleteResultResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/air-checks/import:
+    post:
+      summary: Import device-local checks into user cloud history
+      operationId: importAirChecks
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ImportAirChecksRequest' }
+      responses:
+        '201':
+          description: Import count summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImportAirChecksResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/air-checks/{check_id}:
+    get:
+      summary: Get a single saved air check
+      operationId: getAirCheck
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: check_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Saved air check item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AirCheckHistoryItem' }
+        '401': { description: Authentication required or invalid }
+        '403': { description: Forbidden }
+        '404': { description: Not found }
+    delete:
+      summary: Delete a single saved air check
+      operationId: deleteAirCheck
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: check_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Deletion result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeleteResultResponse' }
+        '401': { description: Authentication required or invalid }
+        '404': { description: Not found }
+
+  /api/v1/me/plans:
+    post:
+      summary: Save a generated daily plan snapshot
+      operationId: createSavedPlan
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavePlanRequest' }
+      responses:
+        '201':
+          description: Saved plan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanHistoryItem' }
+        '401': { description: Authentication required or invalid }
+    get:
+      summary: List saved daily plans
+      operationId: listSavedPlans
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: page
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 500, default: 0 }
+        - in: query
+          name: page_size
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Paginated plans
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanListResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/plans/{plan_id}:
+    get:
+      summary: Get a single saved plan
+      operationId: getSavedPlan
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: plan_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Saved plan item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanHistoryItem' }
+        '401': { description: Authentication required or invalid }
+        '403': { description: Forbidden }
+        '404': { description: Not found }
+    delete:
+      summary: Delete a single saved plan
+      operationId: deleteSavedPlan
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: plan_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Deletion result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeleteResultResponse' }
+        '401': { description: Authentication required or invalid }
+        '404': { description: Not found }
+
+  /api/v1/me/actions:
+    get:
+      summary: List recorded checklist actions
+      operationId: listActions
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: page
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 500, default: 0 }
+        - in: query
+          name: page_size
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Paginated actions
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionListResponse' }
+        '401': { description: Authentication required or invalid }
+    post:
+      summary: Record a checklist action event
+      operationId: recordAction
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordActionRequest' }
+      responses:
+        '201':
+          description: Recorded action item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionHistoryItem' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/actions/{action_record_id}:
+    patch:
+      summary: Update status on an existing checklist action record
+      operationId: updateActionStatus
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: action_record_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateActionStatusRequest' }
+      responses:
+        '200':
+          description: Updated action item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionHistoryItem' }
+        '401': { description: Authentication required or invalid }
+        '404': { description: Not found }
+
+  /api/v1/me/reports/summary:
+    get:
+      summary: Retrieve history summary report over a bounded window
+      operationId: getReportSummary
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: days
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 90, default: 7 }
+        - in: query
+          name: tz
+          required: false
+          schema: { type: string, default: Asia/Kolkata }
+      responses:
+        '200':
+          description: Deterministic history report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HistoryReportResponse' }
+        '401': { description: Authentication required or invalid }
+        '422': { description: Invalid timezone or query parameter }
+
+  /api/v1/me/reports/weekly:
+    get:
+      summary: Retrieve 7-day history report
+      operationId: getWeeklyReport
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: tz
+          required: false
+          schema: { type: string, default: Asia/Kolkata }
+      responses:
+        '200':
+          description: Deterministic 7-day report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HistoryReportResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/reports/monthly:
+    get:
+      summary: Retrieve 30-day history report
+      operationId: getMonthlyReport
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: tz
+          required: false
+          schema: { type: string, default: Asia/Kolkata }
+      responses:
+        '200':
+          description: Deterministic 30-day report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HistoryReportResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/reports/trends:
+    get:
+      summary: Retrieve pollutant trend report over saved comparable history
+      operationId: getReportTrends
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: days
+          required: false
+          schema: { type: integer, minimum: 2, maximum: 90, default: 30 }
+        - in: query
+          name: tz
+          required: false
+          schema: { type: string, default: Asia/Kolkata }
+        - in: query
+          name: pollutant
+          required: false
+          schema: { type: string, enum: [pm2_5, pm10, no2, o3, so2, co] }
+      responses:
+        '200':
+          description: Pollutant trends report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrendsReportResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/reports/coverage:
+    get:
+      summary: Retrieve report coverage and missing-data diagnostics
+      operationId: getReportCoverage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: days
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 90, default: 30 }
+        - in: query
+          name: tz
+          required: false
+          schema: { type: string, default: Asia/Kolkata }
+      responses:
+        '200':
+          description: Coverage and missing-data report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CoverageReportResponse' }
+        '401': { description: Authentication required or invalid }
+
+  /api/v1/me/ai-usage:
+    get:
+      summary: Retrieve authenticated user's daily AI explanation quota status
+      operationId: getAiUsage
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Daily AI quota status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiUsageStatusResponse' }
+        '401': { description: Authentication required or invalid }
+
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
     HealthResponse:
       type: object
@@ -211,6 +662,19 @@ components:
         pollutants:
           type: array
           items: { $ref: '#/components/schemas/PollutantValue' }
+        quality_status:
+          type: [string, 'null']
+          enum: [valid, stale, partial, suspect, unavailable, demo, null]
+        source_name: { type: [string, 'null'] }
+        goals:
+          type: array
+          items:
+            type: string
+            enum: [protect_children, safe_commute, cleaner_cooking, outdoor_fitness, reduce_dust, general_awareness]
+        time_of_day:
+          type: [string, 'null']
+          enum: [morning, midday, evening, night, null]
+        location_label: { type: [string, 'null'] }
     PlanResponse:
       type: object
       required: [plan_id, rule_version, record_type, actions, limitations]
@@ -232,6 +696,9 @@ components:
               cost_band: { type: string, enum: [no_cost, low_cost, flexible] }
               evidence_ids: { type: array, items: { type: string } }
               limitations: { type: array, items: { type: string } }
+              relevant_pollutant_or_condition: { type: string }
+              priority: { type: string, enum: [high, medium, low] }
+              data_source_ref: { type: string }
         limitations: { type: array, items: { type: string } }
     AssistantRequest:
       type: object
@@ -250,6 +717,7 @@ components:
         evidence_ids: { type: array, items: { type: string } }
         limitations: { type: array, items: { type: string } }
         ai_enabled: { type: boolean }
+        fallback_reason: { type: [string, 'null'] }
     SourceStatusResponse:
       type: object
       required: [sources]
@@ -264,3 +732,202 @@ components:
               status: { type: string, enum: [available, stale, disabled, unavailable, demo] }
               last_success_at: { type: [string, 'null'], format: date-time }
               note: { type: [string, 'null'] }
+    UserProfileResponse:
+      type: object
+      required: [user_id]
+      properties:
+        user_id: { type: string }
+        display_name: { type: [string, 'null'] }
+        locale: { type: string, enum: [en, hi] }
+        onboarding_completed: { type: boolean }
+        created_at: { type: [string, 'null'], format: date-time }
+        updated_at: { type: [string, 'null'], format: date-time }
+    UserProfileCreateRequest:
+      type: object
+      properties:
+        display_name: { type: [string, 'null'], maxLength: 80 }
+        locale: { type: string, enum: [en, hi], default: en }
+        onboarding_completed: { type: boolean, default: false }
+    UserProfileUpdateRequest:
+      type: object
+      properties:
+        display_name: { type: [string, 'null'], maxLength: 80 }
+        locale: { type: [string, 'null'], enum: [en, hi, null] }
+        onboarding_completed: { type: [boolean, 'null'] }
+    UserPreferencesResponse:
+      type: object
+      required: [user_id, persona, budget_preference]
+      properties:
+        user_id: { type: string }
+        persona: { type: string }
+        budget_preference: { type: string }
+        routine: { type: array, items: { type: string } }
+        goals: { type: array, items: { type: string } }
+        history_enabled: { type: boolean }
+        updated_at: { type: [string, 'null'], format: date-time }
+    UserPreferencesUpdateRequest:
+      type: object
+      required: [persona, budget_preference]
+      properties:
+        persona: { type: string }
+        budget_preference: { type: string }
+        routine: { type: array, items: { type: string } }
+        goals: { type: array, items: { type: string } }
+        history_enabled: { type: boolean, default: true }
+    SaveAirCheckRequest:
+      type: object
+      required: [location, summary]
+      properties:
+        location: { type: object }
+        summary: { $ref: '#/components/schemas/AirSummary' }
+    ImportAirChecksRequest:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { type: object } }
+    ImportAirChecksResponse:
+      type: object
+      required: [imported_count]
+      properties:
+        imported_count: { type: integer }
+    AirCheckHistoryItem:
+      type: object
+      required: [id, saved_at, location_snapshot, data_snapshot]
+      properties:
+        id: { type: string }
+        saved_at: { type: string, format: date-time }
+        location_snapshot: { type: object }
+        data_snapshot: { type: object }
+        snapshot_schema_version: { type: string }
+    AirCheckListResponse:
+      type: object
+      required: [items, page, page_size, has_more]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AirCheckHistoryItem' }
+        page: { type: integer }
+        page_size: { type: integer }
+        has_more: { type: boolean }
+    DeleteResultResponse:
+      type: object
+      required: [deleted]
+      properties:
+        deleted: { type: boolean }
+        id: { type: [string, 'null'] }
+        deleted_count: { type: [integer, 'null'] }
+    SavePlanRequest:
+      type: object
+      required: [location, plan]
+      properties:
+        location: { type: object }
+        plan: { $ref: '#/components/schemas/PlanResponse' }
+    PlanHistoryItem:
+      type: object
+      required: [id, saved_at, location_snapshot, plan_snapshot]
+      properties:
+        id: { type: string }
+        saved_at: { type: string, format: date-time }
+        location_snapshot: { type: object }
+        plan_snapshot: { type: object }
+        snapshot_schema_version: { type: string }
+    PlanListResponse:
+      type: object
+      required: [items, page, page_size, has_more]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PlanHistoryItem' }
+        page: { type: integer }
+        page_size: { type: integer }
+        has_more: { type: boolean }
+    RecordActionRequest:
+      type: object
+      required: [action_id, rule_id, rule_version, title_snapshot]
+      properties:
+        action_id: { type: string }
+        rule_id: { type: string }
+        rule_version: { type: string }
+        title_snapshot: { type: string }
+        status: { type: string, enum: [saved, started, completed, not_feasible, dismissed] }
+        reason_code: { type: [string, 'null'] }
+    UpdateActionStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [saved, started, completed, not_feasible, dismissed] }
+        reason_code: { type: [string, 'null'] }
+    ActionHistoryItem:
+      type: object
+      required: [id, action_id, rule_id, rule_version, title_snapshot, status, status_updated_at]
+      properties:
+        id: { type: string }
+        action_id: { type: string }
+        rule_id: { type: string }
+        rule_version: { type: string }
+        title_snapshot: { type: string }
+        status: { type: string }
+        reason_code: { type: [string, 'null'] }
+        created_at: { type: [string, 'null'], format: date-time }
+        status_updated_at: { type: string, format: date-time }
+    ActionListResponse:
+      type: object
+      required: [items, page, page_size, has_more]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ActionHistoryItem' }
+        page: { type: integer }
+        page_size: { type: integer }
+        has_more: { type: boolean }
+    HistoryReportResponse:
+      type: object
+      required: [report_kind, period_start, period_end, timezone, generated_at, coverage, source_breakdown, pollutant_trends, timeline, saved_plans_count, recommendation_history, action_completion, limitations]
+      properties:
+        report_kind: { type: string }
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date }
+        timezone: { type: string }
+        generated_at: { type: string, format: date-time }
+        coverage: { type: object }
+        source_breakdown: { type: array, items: { type: object } }
+        pollutant_trends: { type: array, items: { type: object } }
+        timeline: { type: array, items: { type: object } }
+        saved_plans_count: { type: integer }
+        recommendation_history: { type: array, items: { type: object } }
+        action_completion: { type: object }
+        limitations: { type: array, items: { type: string } }
+    TrendsReportResponse:
+      type: object
+      required: [period_start, period_end, timezone, generated_at, coverage, source_breakdown, pollutant_trends, limitations]
+      properties:
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date }
+        timezone: { type: string }
+        generated_at: { type: string, format: date-time }
+        coverage: { type: object }
+        source_breakdown: { type: array, items: { type: object } }
+        pollutant_trends: { type: array, items: { type: object } }
+        limitations: { type: array, items: { type: string } }
+    CoverageReportResponse:
+      type: object
+      required: [period_start, period_end, timezone, generated_at, coverage, source_breakdown, limitations]
+      properties:
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date }
+        timezone: { type: string }
+        generated_at: { type: string, format: date-time }
+        coverage: { type: object }
+        source_breakdown: { type: array, items: { type: object } }
+        limitations: { type: array, items: { type: string } }
+    AiUsageStatusResponse:
+      type: object
+      required: [usage_date_utc, used_today, daily_limit, remaining_today, reset_at_utc, per_minute_limit, ai_configured]
+      properties:
+        usage_date_utc: { type: string, format: date }
+        used_today: { type: integer }
+        daily_limit: { type: integer }
+        remaining_today: { type: integer }
+        reset_at_utc: { type: string, format: date-time }
+        per_minute_limit: { type: integer }
+        ai_configured: { type: boolean }

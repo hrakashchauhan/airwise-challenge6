@@ -242,3 +242,70 @@ def test_rls_schema_static_security_invariants() -> None:
         assert f"public.{internal}" in sql
         assert f"to anon" not in sql.split(f"public.{internal}")[-1].splitlines()[0]
     assert "to service_role;" in sql
+
+
+def test_production_migration_static_security_invariants() -> None:
+    mig_path = (
+        Path(__file__).resolve().parents[2]
+        / "supabase"
+        / "migrations"
+        / "20261129000001_identity_history_schema.sql"
+    )
+    sql = mig_path.read_text(encoding="utf-8")
+
+    expected_tables = (
+        "profiles",
+        "user_preferences",
+        "air_check_history",
+        "plan_history",
+        "action_history",
+        "ai_usage_daily",
+    )
+    for tbl in expected_tables:
+        assert f"alter table public.{tbl} enable row level security;" in sql
+
+    assert "auth.uid()" in sql
+    assert "from anon, authenticated;" in sql
+    assert "revoke all on function public.consume_ai_daily_quota(integer) from public, anon;" in sql
+    assert "grant execute on function public.consume_ai_daily_quota(integer) to authenticated" in sql
+
+
+def test_proxy_header_client_ip_extraction_blocks_spoofing() -> None:
+    from starlette.requests import Request
+
+    from app.middleware import extract_client_ip
+
+    def _make_request(peer_ip: str, xff: str | None) -> Request:
+        headers = []
+        if xff is not None:
+            headers.append((b"x-forwarded-for", xff.encode("latin1")))
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/v1/assistant/message",
+            "headers": headers,
+            "client": (peer_ip, 12345),
+        }
+        return Request(scope)
+
+    # 1. Proxy trust disabled -> always ignore X-Forwarded-For
+    req1 = _make_request("10.0.0.5", "203.0.113.9")
+    assert (
+        extract_client_ip(req1, trust_proxy_headers=False, trusted_proxy_cidrs="10.0.0.0/8")
+        == "10.0.0.5"
+    )
+
+    # 2. Untrusted direct peer -> ignore spoofed X-Forwarded-For
+    req2 = _make_request("198.51.100.77", "203.0.113.9")
+    assert (
+        extract_client_ip(req2, trust_proxy_headers=True, trusted_proxy_cidrs="10.0.0.0/8")
+        == "198.51.100.77"
+    )
+
+    # 3. Trusted Render proxy -> walk right-to-left so client-prepended spoofed IP is ignored
+    req3 = _make_request("10.0.0.5", "1.1.1.1, 203.0.113.42, 10.0.0.2")
+    assert (
+        extract_client_ip(req3, trust_proxy_headers=True, trusted_proxy_cidrs="10.0.0.0/8")
+        == "203.0.113.42"
+    )
+

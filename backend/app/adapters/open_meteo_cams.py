@@ -91,14 +91,25 @@ def _parse_utc_timestamp(raw_ts: Any) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def _parse_pollutant_number(raw_val: Any) -> tuple[float | None, str | None, bool]:
+_POLLUTANT_MAX_UG_M3: dict[PollutantName, float] = {
+    "pm2_5": 5000.0,
+    "pm10": 10000.0,
+    "no2": 5000.0,
+    "o3": 5000.0,
+    "so2": 5000.0,
+    "co": 100000.0,
+}
+
+
+def _parse_pollutant_number(raw_val: Any, pollutant: PollutantName | None = None) -> tuple[float | None, str | None, bool]:
     """Validate an upstream numeric pollutant concentration without converting None to 0."""
     if raw_val is None:
         return None, "Pollutant value not provided by upstream model for this interval.", False
     if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
         return None, "Upstream value invalid (non-numeric); omitted.", True
     val = float(raw_val)
-    if not math.isfinite(val) or val < 0.0:
+    max_allowed = _POLLUTANT_MAX_UG_M3.get(pollutant, 100000.0) if pollutant else 100000.0
+    if not math.isfinite(val) or val < 0.0 or val > max_allowed:
         return None, "Upstream value invalid or out of physical range; omitted.", True
     return round(val, 2), None, False
 
@@ -264,7 +275,7 @@ class OpenMeteoCamsAdapter:
                 if not isinstance(series, list) or idx >= len(series):
                     val, note, suspect = None, "Pollutant series missing or shorter than hourly.time.", False
                 else:
-                    val, note, suspect = _parse_pollutant_number(series[idx])
+                    val, note, suspect = _parse_pollutant_number(series[idx], schema_name)
 
                 if suspect:
                     had_suspect_values = True

@@ -1,6 +1,7 @@
-"""HTTP middleware for request IDs, body size caps, security headers, and safe logging."""
+"""HTTP middleware for request IDs, trusted proxy client IP extraction, body size caps, and safe logging."""
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import time
@@ -14,6 +15,76 @@ from app.errors import error_payload
 from app.logging_utils import emit_event
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _parse_trusted_networks(
+    trusted_proxy_cidrs: str,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for raw in trusted_proxy_cidrs.split(","):
+        candidate = raw.strip()
+        if not candidate:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(candidate, strict=False))
+        except ValueError:
+            continue
+    return tuple(networks)
+
+
+def _parse_ip(raw_ip: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not raw_ip:
+        return None
+    cleaned = raw_ip.strip()
+    if not cleaned:
+        return None
+    # Strip optional :port on IPv4 or bracketed [IPv6]:port
+    if cleaned.startswith("[") and "]" in cleaned:
+        cleaned = cleaned[1 : cleaned.index("]")]
+    elif cleaned.count(":") == 1 and "." in cleaned:
+        cleaned = cleaned.split(":", 1)[0]
+    try:
+        return ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+
+
+def _is_trusted_ip(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
+) -> bool:
+    return any(ip_obj in net for net in networks)
+
+
+def extract_client_ip(
+    request: Request,
+    *,
+    trust_proxy_headers: bool,
+    trusted_proxy_cidrs: str,
+) -> str:
+    """Resolve client IP safely without trusting spoofed X-Forwarded-For from untrusted peers."""
+    peer_host = request.client.host if request.client else "unknown"
+    if not trust_proxy_headers:
+        return peer_host
+
+    networks = _parse_trusted_networks(trusted_proxy_cidrs)
+    peer_ip = _parse_ip(peer_host)
+    if peer_ip is None or not _is_trusted_ip(peer_ip, networks):
+        return peer_host
+
+    raw_xff = request.headers.get("X-Forwarded-For")
+    if not raw_xff:
+        return peer_host
+
+    # Walk right-to-left so client-prepended spoofed entries cannot override proxy-appended IPs.
+    for entry in reversed(raw_xff.split(",")):
+        candidate_ip = _parse_ip(entry)
+        if candidate_ip is None:
+            continue
+        if not _is_trusted_ip(candidate_ip, networks):
+            return str(candidate_ip)
+
+    return peer_host
 
 
 def _resolve_request_id(header_value: str | None) -> str:

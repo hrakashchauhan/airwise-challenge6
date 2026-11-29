@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import math
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.errors import APIError
+from app.middleware import extract_client_ip
 from app.schemas.api import (
     AirSummary,
     AssistantRequest,
@@ -16,6 +17,7 @@ from app.schemas.api import (
     PlanResponse,
     SourceStatusResponse,
 )
+from app.security.auth import AuthenticatedSession, optional_authenticated_session
 from app.services.recommendation_engine import build_daily_plan
 
 router = APIRouter(prefix="/api/v1", tags=["airwise-v1"])
@@ -66,13 +68,23 @@ async def create_daily_plan(payload: PlanRequest) -> PlanResponse:
 
 
 @router.post("/assistant/message", response_model=AssistantResponse, operation_id="postAssistantMessage")
-async def post_assistant_message(request: Request, payload: AssistantRequest) -> AssistantResponse:
+async def post_assistant_message(
+    request: Request,
+    payload: AssistantRequest,
+    session: AuthenticatedSession | None = Depends(optional_authenticated_session),
+) -> AssistantResponse:
     assistant_service = request.app.state.assistant_service
+    settings = request.app.state.settings
     request_id = getattr(request.state, "request_id", None)
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_cidrs=settings.trusted_proxy_cidrs,
+    )
     return await assistant_service.answer_question(
         payload,
         client_ip=client_ip,
+        session=session,
         request_id=request_id,
     )
 

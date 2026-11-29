@@ -1,10 +1,12 @@
-"""Live two-user RLS isolation verification script for Supabase Postgres.
+"""Live two-user RLS isolation verification script for Supabase Postgres and FastAPI /api/v1/me/*.
 
-Run only after applying schemas/001_identity_history_schema.sql (or supabase/migrations/20261129000001_identity_history_schema.sql)
+Run only after applying supabase/migrations/20261129000001_identity_history_schema.sql
 and setting environment variables:
   SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY,
   TEST_USER_A_EMAIL, TEST_USER_A_PASSWORD,
   TEST_USER_B_EMAIL, TEST_USER_B_PASSWORD
+Optional:
+  AIRWISE_API_BASE_URL (e.g. https://airwise-api-ixcr.onrender.com) to also verify FastAPI /api/v1/me/* isolation.
 """
 from __future__ import annotations
 
@@ -41,14 +43,16 @@ def main() -> int:
     a_pass = _require_env("TEST_USER_A_PASSWORD")
     b_email = _require_env("TEST_USER_B_EMAIL")
     b_pass = _require_env("TEST_USER_B_PASSWORD")
+    api_base = os.getenv("AIRWISE_API_BASE_URL", "").strip().rstrip("/")
 
-    with httpx.Client(timeout=15.0) as client:
-        # 1. Anonymous access to private table must return 401/403 or empty
-        anon_res = client.get(
-            f"{base_url}/rest/v1/air_check_history",
-            headers={"apikey": pub_key},
-        )
-        assert anon_res.status_code in (401, 403), f"Expected anon block, got {anon_res.status_code}"
+    with httpx.Client(timeout=20.0) as client:
+        # 1. Anonymous access to private tables must fail
+        for table in ("profiles", "user_preferences", "air_check_history", "plan_history", "action_history", "ai_usage_daily"):
+            anon_res = client.get(
+                f"{base_url}/rest/v1/{table}",
+                headers={"apikey": pub_key},
+            )
+            assert anon_res.status_code in (401, 403), f"Expected anon block on {table}, got {anon_res.status_code}"
 
         token_a, uid_a = _sign_in(client, base_url, pub_key, a_email, a_pass)
         token_b, uid_b = _sign_in(client, base_url, pub_key, b_email, b_pass)
@@ -72,16 +76,10 @@ def main() -> int:
         row_id = ins_a.json()[0]["id"]
 
         # 3. User B tries to read, delete, and forge insert for User A's row
-        read_b = client.get(
-            f"{base_url}/rest/v1/air_check_history?id=eq.{row_id}",
-            headers=headers_b,
-        )
+        read_b = client.get(f"{base_url}/rest/v1/air_check_history?id=eq.{row_id}", headers=headers_b)
         assert read_b.status_code == 200 and read_b.json() == [], "RLS leak: User B read User A row!"
 
-        del_b = client.delete(
-            f"{base_url}/rest/v1/air_check_history?id=eq.{row_id}",
-            headers=headers_b,
-        )
+        del_b = client.delete(f"{base_url}/rest/v1/air_check_history?id=eq.{row_id}", headers=headers_b)
         assert del_b.status_code in (200, 204, 403) and (del_b.text in ("", "[]")), "RLS leak: User B deleted User A row!"
 
         forge_b = client.post(
@@ -99,9 +97,40 @@ def main() -> int:
         # 4. User A reads and deletes own row cleanly
         read_a = client.get(f"{base_url}/rest/v1/air_check_history?id=eq.{row_id}", headers=headers_a)
         assert read_a.status_code == 200 and len(read_a.json()) == 1
-
         del_a = client.delete(f"{base_url}/rest/v1/air_check_history?id=eq.{row_id}", headers=headers_a)
         assert del_a.status_code in (200, 204)
+
+        # 5. Direct write to ai_usage_daily from authenticated must be denied; RPC allowed
+        direct_quota_write = client.post(
+            f"{base_url}/rest/v1/ai_usage_daily",
+            headers=headers_a,
+            json={"user_id": uid_a, "request_count": 0},
+        )
+        assert direct_quota_write.status_code in (401, 403), "ai_usage_daily direct write should be blocked!"
+
+        # 6. Optional FastAPI /api/v1/me/* verification
+        if api_base:
+            assert client.get(f"{api_base}/api/v1/me/profile").status_code == 401
+            api_save = client.post(
+                f"{api_base}/api/v1/me/air-checks",
+                headers={"Authorization": f"Bearer {token_a}"},
+                json={
+                    "location": {"city": "Delhi", "state": "Delhi", "latitude_rounded": 28.6, "longitude_rounded": 77.2},
+                    "summary": {
+                        "location": {"latitude": 28.6139, "longitude": 77.209, "display_name": "Delhi"},
+                        "record_type": "demo",
+                        "source": {"provider": "demo_fixture", "source_name": "DEMO — NOT LIVE DATA", "data_kind": "demo_fixture"},
+                        "retrieved_at": "2026-11-29T12:00:00Z",
+                        "pollutants": [],
+                        "quality_status": "demo",
+                        "limitations": ["DEMO — NOT LIVE DATA"],
+                    },
+                },
+            )
+            assert api_save.status_code == 201, f"FastAPI save failed: {api_save.status_code}"
+            saved_id = api_save.json()["id"]
+            assert client.get(f"{api_base}/api/v1/me/air-checks/{saved_id}", headers={"Authorization": f"Bearer {token_b}"}).status_code in (403, 404)
+            assert client.delete(f"{api_base}/api/v1/me/air-checks/{saved_id}", headers={"Authorization": f"Bearer {token_a}"}).status_code == 200
 
     print("PASS: Live Supabase two-user RLS isolation verified.")
     return 0

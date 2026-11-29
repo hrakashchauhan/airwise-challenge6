@@ -1,9 +1,9 @@
-"""Frozen OpenAPI v1.0.0 Pydantic schemas for AIRWISE Challenge 6."""
+"""OpenAPI v1.0.0 Pydantic schemas for AIRWISE public and authenticated APIs."""
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
-from typing import Literal
+from datetime import date, datetime, timezone
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
@@ -31,8 +31,21 @@ RoutineActivity = Literal[
     "caregiving",
     "home",
 ]
+GoalType = Literal[
+    "protect_children",
+    "safe_commute",
+    "cleaner_cooking",
+    "outdoor_fitness",
+    "reduce_dust",
+    "general_awareness",
+]
+TimeOfDay = Literal["morning", "midday", "evening", "night"]
 EffortLevel = Literal["low", "medium", "high"]
+ActionPriority = Literal["high", "medium", "low"]
 SourceHealthStatus = Literal["available", "stale", "disabled", "unavailable", "demo"]
+ActionStatus = Literal["saved", "started", "completed", "not_feasible", "dismissed"]
+ActionReasonCode = Literal["time", "cost", "access", "work_constraint", "not_relevant", "other"]
+TrendDirection = Literal["increasing", "decreasing", "stable", "insufficient_data", "not_comparable"]
 
 
 def _format_utc(dt: datetime | None) -> str | None:
@@ -45,7 +58,9 @@ def _format_utc(dt: datetime | None) -> str | None:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _validate_finite(value: float | None, *, min_val: float | None = None, max_val: float | None = None) -> float | None:
+def _validate_finite(
+    value: float | None, *, min_val: float | None = None, max_val: float | None = None
+) -> float | None:
     if value is None:
         return None
     if not math.isfinite(value):
@@ -182,6 +197,11 @@ class PlanRequest(BaseModel):
     indoor_context: IndoorContext | None = None
     air_record_type: AirRecordType | None = None
     pollutants: list[PollutantValue] = Field(default_factory=list)
+    quality_status: QualityStatus | None = None
+    source_name: str | None = Field(default=None, max_length=160)
+    goals: list[GoalType] = Field(default_factory=list)
+    time_of_day: TimeOfDay | None = None
+    location_label: str | None = Field(default=None, max_length=120)
 
 
 class PlanAction(BaseModel):
@@ -195,6 +215,9 @@ class PlanAction(BaseModel):
     cost_band: BudgetPreference
     evidence_ids: list[str]
     limitations: list[str]
+    relevant_pollutant_or_condition: str = "General ambient and indoor air context"
+    priority: ActionPriority = "medium"
+    data_source_ref: str = "unknown"
 
 
 class PlanResponse(BaseModel):
@@ -246,6 +269,7 @@ class AssistantResponse(BaseModel):
     evidence_ids: list[str]
     limitations: list[str]
     ai_enabled: bool
+    fallback_reason: str | None = None
 
 
 class SourceStatusItem(BaseModel):
@@ -265,3 +289,377 @@ class SourceStatusResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sources: list[SourceStatusItem]
+
+
+# ==============================================================================
+# Authenticated /api/v1/me/* Schemas (owner identity strictly derived from JWT)
+# ==============================================================================
+
+
+class UserProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str
+    display_name: str | None = None
+    locale: Literal["en", "hi"] = "en"
+    onboarding_completed: bool = False
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    @field_serializer("created_at", "updated_at")
+    def serialize_dt(self, dt: datetime | None) -> str | None:
+        return _format_utc(dt)
+
+
+class UserProfileCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, max_length=80)
+    locale: Literal["en", "hi"] = "en"
+    onboarding_completed: bool = False
+
+
+class UserProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, max_length=80)
+    locale: Literal["en", "hi"] | None = None
+    onboarding_completed: bool | None = None
+
+
+class UserPreferencesResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str
+    persona: PersonaType
+    budget_preference: BudgetPreference
+    routine: list[RoutineActivity] = Field(default_factory=list)
+    goals: list[GoalType] = Field(default_factory=list)
+    history_enabled: bool = False
+    updated_at: datetime | None = None
+
+    @field_serializer("updated_at")
+    def serialize_updated_at(self, dt: datetime | None) -> str | None:
+        return _format_utc(dt)
+
+
+class UserPreferencesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    persona: PersonaType
+    budget_preference: BudgetPreference
+    routine: list[RoutineActivity] = Field(default_factory=list)
+    goals: list[GoalType] = Field(default_factory=list)
+    history_enabled: bool = True
+
+
+class SavedLocationSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    city: str = Field(min_length=1, max_length=120)
+    state: str = Field(min_length=1, max_length=120)
+    latitude_rounded: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude_rounded: float | None = Field(default=None, ge=-180.0, le=180.0)
+
+
+class SaveAirCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location: SavedLocationSnapshot
+    summary: AirSummary
+
+
+class ImportedDeviceCheckItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    city: str = Field(min_length=1, max_length=120)
+    saved_at: datetime
+    mode: Literal["demo", "live"] = "demo"
+    actions: list[str] = Field(default_factory=list, max_length=20)
+
+
+class ImportAirChecksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ImportedDeviceCheckItem] = Field(min_length=1, max_length=50)
+
+
+class ImportAirChecksResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    imported_count: int
+
+
+class AirCheckHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    saved_at: datetime
+    location_snapshot: dict[str, Any]
+    data_snapshot: dict[str, Any]
+    snapshot_schema_version: str = "1"
+
+    @field_serializer("saved_at")
+    def serialize_saved_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class AirCheckListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[AirCheckHistoryItem]
+    page: int
+    page_size: int
+    has_more: bool
+
+
+class DeleteResultResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deleted: bool
+    id: str | None = None
+    deleted_count: int | None = None
+
+
+class SavePlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location: SavedLocationSnapshot
+    plan: PlanResponse
+
+
+class PlanHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    saved_at: datetime
+    location_snapshot: dict[str, Any]
+    plan_snapshot: dict[str, Any]
+    snapshot_schema_version: str = "1"
+
+    @field_serializer("saved_at")
+    def serialize_saved_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class PlanListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PlanHistoryItem]
+    page: int
+    page_size: int
+    has_more: bool
+
+
+class RecordActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: str = Field(min_length=1, max_length=120)
+    rule_id: str = Field(min_length=1, max_length=120)
+    rule_version: str = Field(min_length=1, max_length=40)
+    title_snapshot: str = Field(min_length=1, max_length=180)
+    status: ActionStatus = "saved"
+    reason_code: ActionReasonCode | None = None
+
+
+class UpdateActionStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: ActionStatus
+    reason_code: ActionReasonCode | None = None
+
+
+class ActionHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    action_id: str
+    rule_id: str
+    rule_version: str
+    title_snapshot: str
+    status: ActionStatus
+    reason_code: ActionReasonCode | None = None
+    created_at: datetime | None = None
+    status_updated_at: datetime
+
+    @field_serializer("created_at", "status_updated_at")
+    def serialize_dt(self, dt: datetime | None) -> str | None:
+        return _format_utc(dt)
+
+
+class ActionListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ActionHistoryItem]
+    page: int
+    page_size: int
+    has_more: bool
+
+
+class SourceBreakdownItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    record_type: str
+    provider: str
+    count: int
+
+
+class PollutantTrendReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pollutant: PollutantName
+    status: Literal["comparable", "insufficient_data", "mixed_incompatible", "missing"]
+    comparable: bool
+    unit: str | None = None
+    record_type: str | None = None
+    provider: str | None = None
+    sample_count: int
+    earliest_value: float | None = None
+    latest_value: float | None = None
+    average_value: float | None = None
+    min_value: float | None = None
+    max_value: float | None = None
+    delta: float | None = None
+    trend_direction: TrendDirection
+    note: str | None = None
+
+
+class ActionCompletionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    total_events: int
+    saved: int
+    started: int
+    completed: int
+    not_feasible: int
+    dismissed: int
+    completion_rate_percent: float | None = None
+
+
+class RecommendationSummaryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: str
+    title: str
+    count: int
+    latest_status: ActionStatus | None = None
+
+
+class TimelineCheckSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    saved_at: datetime
+    local_date: str
+    city: str
+    record_type: str
+    provider: str
+    quality_status: str | None = None
+    pm2_5: float | None = None
+    pm2_5_unit: str | None = None
+
+    @field_serializer("saved_at")
+    def serialize_saved_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class CoverageSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    days_requested: int
+    days_with_checks: int
+    days_with_live_checks: int
+    missing_days_count: int
+    coverage_percent: float
+    total_checks: int
+    live_checks: int
+    demo_checks: int
+    imported_checks: int
+    low_data: bool
+    low_data_guidance: str | None = None
+    missing_data_warnings: list[str] = Field(default_factory=list)
+
+
+class HistoryReportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    report_kind: Literal["daily", "weekly", "monthly", "custom"]
+    period_start: date
+    period_end: date
+    timezone: str
+    generated_at: datetime
+    coverage: CoverageSummary
+    source_breakdown: list[SourceBreakdownItem]
+    pollutant_trends: list[PollutantTrendReport]
+    timeline: list[TimelineCheckSummary]
+    saved_plans_count: int
+    recommendation_history: list[RecommendationSummaryItem]
+    action_completion: ActionCompletionSummary
+    limitations: list[str]
+
+    @field_serializer("generated_at")
+    def serialize_generated_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class TrendsReportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    period_start: date
+    period_end: date
+    timezone: str
+    generated_at: datetime
+    coverage: CoverageSummary
+    source_breakdown: list[SourceBreakdownItem]
+    pollutant_trends: list[PollutantTrendReport]
+    limitations: list[str]
+
+    @field_serializer("generated_at")
+    def serialize_generated_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class CoverageReportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    period_start: date
+    period_end: date
+    timezone: str
+    generated_at: datetime
+    coverage: CoverageSummary
+    source_breakdown: list[SourceBreakdownItem]
+    limitations: list[str]
+
+    @field_serializer("generated_at")
+    def serialize_generated_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class AiUsageStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    usage_date_utc: date
+    used_today: int
+    daily_limit: int
+    remaining_today: int
+    reset_at_utc: datetime
+    per_minute_limit: int
+    ai_configured: bool
+
+    @field_serializer("reset_at_utc")
+    def serialize_reset_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted

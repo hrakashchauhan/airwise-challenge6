@@ -113,3 +113,77 @@ def test_missing_pollutants_yields_unknown_record_type_and_honest_limitations(de
     data = resp.json()
     assert data["record_type"] == "unknown"
     assert any("incomplete or unavailable" in lim.lower() for lim in data["limitations"])
+
+
+def test_recommendation_edge_cases_missing_pm_stale_units_and_contradictory_prefs(demo_app) -> None:
+    with TestClient(demo_app) as client:
+        # 1. Missing PM2.5, stale forecast -> explicit limitations, capped priority, no paid gear
+        stale_resp = client.post(
+            "/api/v1/plan",
+            json={
+                "persona": "resident",
+                "budget_preference": "flexible",
+                "routine": ["exercise"],
+                "goals": ["outdoor_fitness", "reduce_dust"],
+                "air_record_type": "forecast",
+                "quality_status": "stale",
+                "source_name": "Open-Meteo CAMS",
+                "time_of_day": "morning",
+                "pollutants": [
+                    {"pollutant": "pm2_5", "value": None, "unit": "μg/m³", "averaging_period": "1h"},
+                    {"pollutant": "pm10", "value": 145.0, "unit": "μg/m³", "averaging_period": "1h"},
+                ],
+            },
+        )
+        assert stale_resp.status_code == 200
+        stale_data = stale_resp.json()
+        assert any("stale forecast warning" in lim.lower() for lim in stale_data["limitations"])
+        assert any("pm2.5 reading was unavailable" in lim.lower() for lim in stale_data["limitations"])
+        for act in stale_data["actions"]:
+            assert act["relevant_pollutant_or_condition"]
+            assert act["priority"] in ("high", "medium", "low")
+            assert "Open-Meteo CAMS" in act["data_source_ref"]
+            assert act["id"] != "ACT_PORTABLE_HEPA_BEDROOM"
+
+        # 2. Incompatible unit (ppm instead of ug/m3) -> omitted from numeric tiering
+        unit_resp = client.post(
+            "/api/v1/plan",
+            json={
+                "persona": "student_commuter",
+                "budget_preference": "no_cost",
+                "air_record_type": "observation",
+                "pollutants": [
+                    {"pollutant": "pm2_5", "value": 99.0, "unit": "ppm", "averaging_period": "1h"},
+                ],
+            },
+        )
+        assert unit_resp.status_code == 200
+        assert any("incompatible" in lim.lower() for lim in unit_resp.json()["limitations"])
+
+        # 3. Overlapping / contradictory preferences + missing PM10 -> deduplicated actions
+        overlap_resp = client.post(
+            "/api/v1/plan",
+            json={
+                "persona": "household_cook",
+                "budget_preference": "no_cost",
+                "routine": ["cooking", "exercise", "outdoor_work"],
+                "goals": ["cleaner_cooking", "outdoor_fitness"],
+                "indoor_context": {
+                    "cooking_or_combustion_present": True,
+                    "visible_smoke": True,
+                    "ventilation_limited": True,
+                },
+                "air_record_type": "demo",
+                "pollutants": [
+                    {"pollutant": "pm2_5", "value": 70.0, "unit": "μg/m³", "averaging_period": "1h"},
+                    {"pollutant": "pm10", "value": None, "unit": "μg/m³", "averaging_period": "1h"},
+                ],
+            },
+        )
+        assert overlap_resp.status_code == 200
+        overlap_data = overlap_resp.json()
+        ids = [a["id"] for a in overlap_data["actions"]]
+        assert len(ids) == len(set(ids))
+        assert all(a["cost_band"] == "no_cost" for a in overlap_data["actions"])
+        assert overlap_data["actions"][0]["priority"] == "high"
+
