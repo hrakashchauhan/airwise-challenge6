@@ -1,0 +1,266 @@
+openapi: 3.1.0
+info:
+  title: AIRWISE Challenge 6 API
+  version: 1.0.0
+  description: >-
+    Minimal frozen contract for the six-hour India-first air-quality assistant sprint.
+    Live model forecasts, station observations and demo fixtures must remain distinguishable.
+servers:
+  - url: http://localhost:8000
+    description: Local FastAPI development
+paths:
+  /api/v1/health:
+    get:
+      summary: Backend health
+      operationId: getHealth
+      responses:
+        '200':
+          description: Healthy API process
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+  /api/v1/air/summary:
+    get:
+      summary: Latest available air-quality context for coordinates
+      operationId: getAirSummary
+      parameters:
+        - in: query
+          name: latitude
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - in: query
+          name: longitude
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        '200':
+          description: Source-aware pollutant summary; values can be null
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AirSummary' }
+        '422': { description: Invalid coordinates }
+        '503': { description: No verified source or fallback available }
+  /api/v1/air/forecast:
+    get:
+      summary: Forecast time series for coordinates
+      operationId: getAirForecast
+      parameters:
+        - in: query
+          name: latitude
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - in: query
+          name: longitude
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+        - in: query
+          name: hours
+          required: false
+          schema: { type: integer, minimum: 3, maximum: 72, default: 24 }
+      responses:
+        '200':
+          description: Source-aware forecast series
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ForecastResponse' }
+        '422': { description: Invalid query }
+        '503': { description: Forecast unavailable }
+  /api/v1/plan:
+    post:
+      summary: Build deterministic daily suggestions from validated context
+      operationId: createDailyPlan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlanRequest' }
+      responses:
+        '200':
+          description: Rule-based suggestions and limitations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanResponse' }
+        '422': { description: Invalid context }
+  /api/v1/assistant/message:
+    post:
+      summary: Optional grounded explanation assistant
+      operationId: postAssistantMessage
+      description: >-
+        Disabled unless the server has an approved model key and configured model.
+        Coordinates are used only by AIRWISE to retrieve environmental context and must never be forwarded to a language model.
+        The model receives only minimal location-stripped pollutant/source/time/evidence context.
+        Model explains validated facts; it does not choose safety-critical actions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssistantRequest' }
+      responses:
+        '200':
+          description: Grounded answer or configured fallback response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssistantResponse' }
+        '429': { description: Rate limit reached }
+        '503': { description: AI not configured or unavailable }
+  /api/v1/source-status:
+    get:
+      summary: Sanitized status of public environmental data adapters
+      operationId: getSourceStatus
+      responses:
+        '200':
+          description: Source state without secrets or internal topology
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SourceStatusResponse' }
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, api_version]
+      properties:
+        status: { type: string, enum: [ok] }
+        api_version: { type: string }
+    AirSummary:
+      type: object
+      required: [location, record_type, source, retrieved_at, pollutants, limitations]
+      properties:
+        location:
+          type: object
+          required: [latitude, longitude]
+          properties:
+            latitude: { type: number }
+            longitude: { type: number }
+            display_name: { type: [string, 'null'] }
+        record_type:
+          type: string
+          enum: [observation, forecast, model_estimate, demo]
+        source:
+          $ref: '#/components/schemas/SourceMetadata'
+        retrieved_at: { type: string, format: date-time }
+        valid_time: { type: [string, 'null'], format: date-time }
+        pollutants:
+          type: array
+          items: { $ref: '#/components/schemas/PollutantValue' }
+        quality_status:
+          type: string
+          enum: [valid, stale, partial, suspect, unavailable, demo]
+        limitations:
+          type: array
+          items: { type: string }
+    SourceMetadata:
+      type: object
+      required: [provider, source_name, data_kind]
+      properties:
+        provider: { type: string }
+        source_name: { type: string }
+        data_kind:
+          type: string
+          enum: [station_observation, model_forecast, model_estimate, demo_fixture]
+        model_name: { type: [string, 'null'] }
+        grid_resolution_km: { type: [number, 'null'] }
+        time_step_hours: { type: [number, 'null'] }
+        source_url: { type: string, format: uri }
+        licence_note: { type: [string, 'null'] }
+    PollutantValue:
+      type: object
+      required: [pollutant, value, unit, averaging_period]
+      properties:
+        pollutant: { type: string, enum: [pm2_5, pm10, no2, o3, so2, co] }
+        value: { type: [number, 'null'] }
+        unit: { type: [string, 'null'] }
+        averaging_period: { type: [string, 'null'] }
+        valid_time: { type: [string, 'null'], format: date-time }
+        quality_note: { type: [string, 'null'] }
+    ForecastResponse:
+      type: object
+      required: [record_type, source, retrieved_at, points, limitations]
+      properties:
+        record_type: { type: string, enum: [forecast, model_estimate, demo] }
+        source: { $ref: '#/components/schemas/SourceMetadata' }
+        retrieved_at: { type: string, format: date-time }
+        points:
+          type: array
+          items:
+            type: object
+            required: [valid_time, pollutants]
+            properties:
+              valid_time: { type: string, format: date-time }
+              pollutants:
+                type: array
+                items: { $ref: '#/components/schemas/PollutantValue' }
+        limitations: { type: array, items: { type: string } }
+    PlanRequest:
+      type: object
+      required: [persona, budget_preference]
+      properties:
+        persona:
+          type: string
+          enum: [resident, student_commuter, outdoor_worker, caregiver, household_cook, older_adult]
+        budget_preference: { type: string, enum: [no_cost, low_cost, flexible] }
+        routine:
+          type: array
+          items: { type: string, enum: [commute, outdoor_work, school, cooking, exercise, caregiving, home] }
+        indoor_context:
+          type: object
+          properties:
+            cooking_or_combustion_present: { type: boolean }
+            visible_smoke: { type: boolean }
+            ventilation_limited: { type: boolean }
+        air_record_type: { type: string, enum: [observation, forecast, model_estimate, demo] }
+        pollutants:
+          type: array
+          items: { $ref: '#/components/schemas/PollutantValue' }
+    PlanResponse:
+      type: object
+      required: [plan_id, rule_version, record_type, actions, limitations]
+      properties:
+        plan_id: { type: string }
+        rule_version: { type: string }
+        record_type: { type: string, enum: [observation, forecast, model_estimate, demo, unknown] }
+        actions:
+          type: array
+          items:
+            type: object
+            required: [id, title, why, timing, effort, cost_band, evidence_ids, limitations]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              why: { type: string }
+              timing: { type: string }
+              effort: { type: string, enum: [low, medium, high] }
+              cost_band: { type: string, enum: [no_cost, low_cost, flexible] }
+              evidence_ids: { type: array, items: { type: string } }
+              limitations: { type: array, items: { type: string } }
+        limitations: { type: array, items: { type: string } }
+    AssistantRequest:
+      type: object
+      required: [question, latitude, longitude]
+      properties:
+        question: { type: string, minLength: 1, maxLength: 1200 }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        persona: { type: [string, 'null'] }
+        budget_preference: { type: [string, 'null'], enum: [no_cost, low_cost, flexible, null] }
+    AssistantResponse:
+      type: object
+      required: [answer, evidence_ids, limitations, ai_enabled]
+      properties:
+        answer: { type: string }
+        evidence_ids: { type: array, items: { type: string } }
+        limitations: { type: array, items: { type: string } }
+        ai_enabled: { type: boolean }
+    SourceStatusResponse:
+      type: object
+      required: [sources]
+      properties:
+        sources:
+          type: array
+          items:
+            type: object
+            required: [provider, status]
+            properties:
+              provider: { type: string }
+              status: { type: string, enum: [available, stale, disabled, unavailable, demo] }
+              last_success_at: { type: [string, 'null'], format: date-time }
+              note: { type: [string, 'null'] }

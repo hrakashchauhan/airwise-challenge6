@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: airwise-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AIRWISE_DATA_MODE
+        value: auto
+      - key: AIRWISE_ENABLE_CAMS_FORECAST
+        value: "true"
+      - key: AIRWISE_DEMO_FALLBACK_ON_ERROR
+        value: "true"
+      - key: OPENAI_CHAT_ENABLED
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: CORS_ORIGINS
+        sync: false

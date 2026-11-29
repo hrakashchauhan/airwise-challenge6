@@ -1,0 +1,53 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+
+# Local data, backups and dumps
+*.sql.gz
+*.dump
+*.backup
+*.bak
+backups/
+exports/
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+coverage/
+playwright-report/
+test-results/
+
+# Python / backend
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Historical package snapshots are preserved in the full handoff ZIP, not the public code repo.
+archive/legacy_source_packages/*.zip
+*.zip
+
+# Generated screenshots, videos and deployment artifacts
+recordings/
+artifacts/
+
+# Local-only generated UI concept references; never include in public app repo
+.airwise-reference-only/

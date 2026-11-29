@@ -1,0 +1,10 @@
+[project]
+name = "airwise-backend"
+version = "1.0.0"
+description = "AIRWISE Challenge 6 India-first Air Quality Decision Assistant Backend"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"

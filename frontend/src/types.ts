@@ -1,0 +1,7 @@
+export type Pollutant = { pollutant: 'pm2_5'|'pm10'|'no2'|'o3'|'so2'|'co'; value: number|null; unit: string|null; averaging_period: string|null; valid_time?: string|null; quality_note?: string|null };
+export type Source = { provider: string; source_name: string; data_kind: 'station_observation'|'model_forecast'|'model_estimate'|'demo_fixture'; model_name?: string|null; grid_resolution_km?: number|null; time_step_hours?: number|null; source_url?: string; licence_note?: string|null };
+export type AirSummary = { location: { latitude:number; longitude:number; display_name:string|null }; record_type:'observation'|'forecast'|'model_estimate'|'demo'; source:Source; retrieved_at:string; valid_time:string|null; pollutants:Pollutant[]; quality_status?:'valid'|'stale'|'partial'|'suspect'|'unavailable'|'demo'; limitations:string[] };
+export type Action = { id:string; title:string; why:string; timing:string; effort:'low'|'medium'|'high'; cost_band:'no_cost'|'low_cost'|'flexible'; evidence_ids:string[]; limitations:string[] };
+export type PlanResponse = { plan_id:string; rule_version:string; record_type:'observation'|'forecast'|'model_estimate'|'demo'|'unknown'; actions:Action[]; limitations:string[] };
+export type ForecastResponse = { record_type:'forecast'|'model_estimate'|'demo'; source:Source; retrieved_at:string; points:{valid_time:string; pollutants:Pollutant[]}[]; limitations:string[] };
+export type City = {city:string;state:string;latitude:number;longitude:number;precision:string};
