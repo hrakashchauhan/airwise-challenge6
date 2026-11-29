@@ -245,6 +245,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    const clerkConfigured = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
+    if (!clerkConfigured) return;
+
+    const handleClerkAuth = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        id?: string;
+        email?: string | null;
+        displayName?: string;
+      } | null>).detail;
+      if (!detail?.id) {
+        clearCloudState();
+        setUser(null);
+        setAuthLoading(false);
+        return;
+      }
+      const clerkUser = {
+        id: detail.id,
+        email: detail.email ?? undefined,
+        user_metadata: { display_name: detail.displayName },
+      } as unknown as User;
+      setUser(clerkUser);
+      setAuthLoading(false);
+      setSessionExpired(false);
+      hydrateForUserOnce(detail.id);
+    };
+
+    window.addEventListener('airwise-clerk-auth', handleClerkAuth);
+    return () => window.removeEventListener('airwise-clerk-auth', handleClerkAuth);
+  }, [clearCloudState, hydrateForUserOnce]);
+
+  useEffect(() => {
     const client = getSupabaseClient();
     if (!client) {
       setAuthLoading(false);
@@ -477,11 +508,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
+    const clerk = (
+      window as unknown as {
+        Clerk?: { signOut?: (options?: { redirectUrl?: string }) => Promise<unknown> };
+      }
+    ).Clerk;
     const client = getSupabaseClient();
     clearCloudState();
     setUser(null);
     setRecoveryMode(false);
     setSessionExpired(false);
+    if (clerk?.signOut) {
+      await clerk.signOut({ redirectUrl: '/' });
+      return;
+    }
     if (client) {
       await client.auth.signOut();
     }

@@ -111,6 +111,17 @@ export function getSupabaseClient(): SupabaseClient | null {
 }
 
 export async function getAccessToken(): Promise<string | null> {
+  const clerk = (window as unknown as {
+    Clerk?: { session?: { getToken: (options?: { template?: string }) => Promise<string | null> } };
+  }).Clerk;
+  if (clerk?.session?.getToken) {
+    try {
+      const clerkToken = await clerk.session.getToken();
+      if (clerkToken) return clerkToken;
+    } catch {
+      // Fall through to the legacy Supabase session when it is also configured.
+    }
+  }
   const client = getSupabaseClient();
   if (!client) return null;
   const { data, error } = await client.auth.getSession();

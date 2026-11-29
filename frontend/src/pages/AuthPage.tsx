@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { SignIn, SignUp } from '@clerk/react';
 import { api } from '../api';
 import { useAuth } from '../app/AuthContext';
 import { RouteLink, useRouter } from '../app/router';
@@ -82,7 +83,9 @@ export function AuthPage() {
     user,
   ]);
 
-  if (!supabaseConfigured) {
+  const clerkConfigured = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
+
+  if (!clerkConfigured && !supabaseConfigured) {
     return (
       <div className="auth-stage">
         <section className="auth-sheet" aria-labelledby="auth-unconfigured-heading">
@@ -100,6 +103,33 @@ export function AuthPage() {
               Continue in guest mode
             </RouteLink>
           </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (clerkConfigured && (route === 'auth-login' || route === 'auth-signup')) {
+    return (
+      <div className="auth-stage">
+        <section className="auth-sheet" aria-labelledby="auth-sheet-heading">
+          <h1 id="auth-sheet-heading" className="sr-only">
+            {route === 'auth-signup' ? 'Create an AIRWISE account' : 'Sign in to AIRWISE'}
+          </h1>
+          {route === 'auth-signup' ? (
+            <SignUp
+              routing="path"
+              path="/auth/signup"
+              signInUrl={`/auth/login?returnTo=${encodeURIComponent(returnTo)}`}
+              fallbackRedirectUrl={returnTo}
+            />
+          ) : (
+            <SignIn
+              routing="path"
+              path="/auth/login"
+              signUpUrl={`/auth/signup?returnTo=${encodeURIComponent(returnTo)}`}
+              fallbackRedirectUrl={returnTo}
+            />
+          )}
         </section>
       </div>
     );

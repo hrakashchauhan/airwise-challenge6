@@ -14,33 +14,33 @@ services:
       - key: AIRWISE_DATA_MODE
         value: live
       - key: AIRWISE_ENABLE_CAMS_FORECAST
-        value: "true"
+        value: "false"
       - key: AIRWISE_ENABLE_OPEN_METEO_WEATHER
-        value: "true"
+        value: "false"
       - key: AIRWISE_OPEN_METEO_NON_COMMERCIAL_CONFIRMED
         value: "true"
       - key: AIRWISE_DEMO_FALLBACK_ON_ERROR
         value: "false"
       - key: AIRWISE_ENABLE_LIVE_CPCB
-        sync: false
+        value: "true"
       - key: AIRWISE_ENABLE_OPENAQ
-        sync: false
+        value: "true"
       - key: AIRWISE_ENABLE_FIRMS_FIRE
-        sync: false
+        value: "true"
       - key: DATA_GOV_IN_API_KEY
         sync: false
       - key: DATA_GOV_IN_RESOURCE_ID
-        sync: false
+        value: 3b01bcb8-0b14-4abf-b6f2-c1bfd384ba69
       - key: OPENAQ_API_KEY
         sync: false
       - key: NASA_FIRMS_MAP_KEY
         sync: false
       - key: CLERK_ISSUER_URL
-        sync: false
+        value: https://stirred-camel-4589.clerk.accounts.dev
       - key: CLERK_JWKS_URL
-        sync: false
+        value: https://stirred-camel-4589.clerk.accounts.dev/.well-known/jwks.json
       - key: CLERK_AUTHORIZED_PARTIES
-        sync: false
+        value: https://airwise-web.onrender.com
       - key: CLERK_SECRET_KEY
         sync: false
       - key: CLERK_WEBHOOK_SIGNING_SECRET
@@ -71,6 +71,10 @@ services:
         value: https://xvwmvolauhtfslylvfmc.supabase.co/auth/v1/.well-known/jwks.json
       - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
+      - key: VITE_MAP_STYLE_URL
+        value: https://tiles.openfreemap.org/styles/liberty
+      - key: VITE_MAP_ATTRIBUTION
+        value: OpenFreeMap, OpenMapTiles, OpenStreetMap contributors
       - key: CORS_ORIGINS
         value: https://airwise-web.onrender.com
 
@@ -93,3 +97,11 @@ services:
         value: https://xvwmvolauhtfslylvfmc.supabase.co
       - key: VITE_SUPABASE_PUBLISHABLE_KEY
         sync: false
+      - key: VITE_CLERK_PUBLISHABLE_KEY
+        sync: false
+      - key: VITE_MAP_ENGINE
+        value: maplibre
+      - key: VITE_MAP_STYLE_URL
+        value: https://tiles.openfreemap.org/styles/liberty
+      - key: VITE_MAP_ATTRIBUTION
+        value: OpenFreeMap, OpenMapTiles, OpenStreetMap contributors

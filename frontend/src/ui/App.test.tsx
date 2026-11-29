@@ -72,10 +72,9 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     await userEvent.click(screen.getByRole('button', { name: 'Load coordinates' }));
     expect(screen.getByRole('heading', { name: /Kozhikode, Custom coordinates/i })).toBeInTheDocument();
 
-    // Switch geographic map to accessible table alternative
-    await userEvent.click(screen.getByRole('button', { name: 'Table view' }));
+    // Verify the interactive MapLibre region remains available
     expect(
-      screen.getByRole('table', { name: /Supported Indian city-centre reference coordinates/i }),
+      screen.getByRole('region', { name: /Interactive air-quality map centered on/i }),
     ).toBeInTheDocument();
   });
 
@@ -607,18 +606,11 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     expect(await screen.findByText(/AIRWISE में आपका स्वागत है/)).toBeInTheDocument();
 
     await userEvent.click(desktopNav().getByRole('link', { name: 'स्थान और मानचित्र' }));
-    const svg = await screen.findByRole('group', {
-      name: /Schematic map of India/i,
-    });
-    const labels = Array.from(svg.querySelectorAll('text'));
-    const bengaluru = labels.find((el) => el.textContent === 'Bengaluru');
-    const chennai = labels.find((el) => el.textContent === 'Chennai');
-    const mumbai = labels.find((el) => el.textContent === 'Mumbai');
-    const pune = labels.find((el) => el.textContent === 'Pune');
-    expect(bengaluru?.getAttribute('text-anchor')).toBe('end');
-    expect(chennai?.getAttribute('text-anchor')).toBe('start');
-    expect(mumbai?.getAttribute('text-anchor')).toBe('end');
-    expect(pune?.getAttribute('text-anchor')).toBe('start');
+    expect(
+      await screen.findByRole('region', {
+        name: /Interactive air-quality map centered on/i,
+      }),
+    ).toBeInTheDocument();
   });
 
   it('switches color appearance and interface language in Settings and persists preferences (REQ-028)', async () => {
