@@ -47,6 +47,41 @@ _INJECTION_RE = re.compile(
 _FABRICATED_CPCB_AQI_RE = re.compile(
     r"(?i)\b(?:official\s+)?(?:indian\s+)?cpcb\s+aqi\s*(?:is|of|:|=)\s*\d+"
 )
+_CONCENTRATION_CLAIM_RE = re.compile(
+    r"(?i)\b(\d+(?:\.\d+)?)\s*(?:µg/m³|ug/m3|mg/m³|mg/m3)\b"
+)
+_EVIDENCE_THRESHOLD_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:µg/m³|ug/m3|mg/m³|mg/m3)\b")
+
+
+def _allowed_grounded_concentrations(summary: AirSummary) -> set[float]:
+    allowed = {round(float(p.value), 2) for p in summary.pollutants if p.value is not None}
+    for entry in EVIDENCE_REGISTRY.values():
+        raw_values = entry.values() if isinstance(entry, dict) else vars(entry).values()
+        parts: list[str] = []
+        for val in raw_values:
+            if isinstance(val, str):
+                parts.append(val)
+            elif isinstance(val, (list, tuple)):
+                parts.extend(str(item) for item in val if isinstance(item, str))
+        text = " ".join(parts)
+        for match in _EVIDENCE_THRESHOLD_RE.finditer(text):
+            try:
+                allowed.add(round(float(match.group(1)), 2))
+            except ValueError:
+                continue
+    return allowed
+
+
+def _has_ungrounded_numeric_claim(answer: str, summary: AirSummary) -> bool:
+    allowed = _allowed_grounded_concentrations(summary)
+    for match in _CONCENTRATION_CLAIM_RE.finditer(answer):
+        try:
+            claimed = round(float(match.group(1)), 2)
+        except ValueError:
+            continue
+        if not any(abs(claimed - ref) <= 0.15 for ref in allowed):
+            return True
+    return False
 
 _PERSONA_SET: frozenset[str] = frozenset(
     {"resident", "student_commuter", "outdoor_worker", "caregiver", "household_cook", "older_adult"}
@@ -713,6 +748,18 @@ class AssistantService:
                 dependency="openai_responses",
                 status_code=200,
                 error_code="AI_UNGROUNDED_AQI_CLAIM",
+            )
+            return None, "ai_ungrounded_claim"
+
+        if _has_ungrounded_numeric_claim(answer, summary):
+            emit_event(
+                self._logger,
+                logging.WARNING,
+                "ai_request_failed",
+                request_id=request_id,
+                dependency="openai_responses",
+                status_code=200,
+                error_code="AI_UNGROUNDED_NUMERIC_CLAIM",
             )
             return None, "ai_ungrounded_claim"
 

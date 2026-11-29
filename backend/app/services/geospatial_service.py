@@ -1,0 +1,548 @@
+"""Geospatial map configuration, viewport station clustering, weather/fire context, coverage, and geocoding."""
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+
+from app.adapters.base import parse_and_validate_bbox
+from app.adapters.data_gov_cpcb import CpcbOgdAdapter
+from app.adapters.nasa_firms import NasaFirmsAdapter
+from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
+from app.adapters.openaq_v3 import OpenAQv3Adapter
+from app.adapters.places_geocoder import GEOBOUNDARIES_ATTRIBUTION, OSM_ODBL_ATTRIBUTION, PlacesGeocoderAdapter
+from app.config import Settings
+from app.errors import APIError
+from app.schemas.api import (
+    BoundaryCoverageSummary,
+    CoverageAreaResponse,
+    FireHotspotItem,
+    FireHotspotsResponse,
+    LocationInfo,
+    MapClusterItem,
+    MapConfigResponse,
+    MapContextResponse,
+    MapLayerDescriptor,
+    MapStationItem,
+    MapStationsResponse,
+    MapTileConfig,
+    PlaceSearchItem,
+    PlaceSearchResponse,
+    StationDetailResponse,
+    StationObservationsResponse,
+    StationSeriesPoint,
+    WeatherContextResponse,
+    WeatherContextSnapshot,
+)
+from app.services.air_service import cpcb_record_to_map_station, openaq_record_to_map_station
+from app.adapters.open_meteo_cams import UpstreamAdapterError
+
+_TILE_ATTRIBUTIONS = {
+    "osm_standard": OSM_ODBL_ATTRIBUTION,
+    "carto_positron": "© OpenStreetMap contributors (ODbL), © CARTO",
+    "custom": "Custom tile attribution configured on server",
+}
+
+
+class GeospatialService:
+    """Geospatial orchestrator handling map layers, station bbox queries, context overlays, and places."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        cpcb_adapter: CpcbOgdAdapter,
+        openaq_adapter: OpenAQv3Adapter,
+        weather_adapter: OpenMeteoWeatherAdapter,
+        firms_adapter: NasaFirmsAdapter,
+        geocoder_adapter: PlacesGeocoderAdapter,
+        logger: logging.Logger,
+    ) -> None:
+        self._settings = settings
+        self._cpcb = cpcb_adapter
+        self._openaq = openaq_adapter
+        self._weather = weather_adapter
+        self._firms = firms_adapter
+        self._geocoder = geocoder_adapter
+        self._logger = logger
+
+    def get_map_config(self) -> MapConfigResponse:
+        provider = self._settings.map_tile_provider
+        tile_url = self._settings.map_tile_url
+        if provider == "carto_positron" and "openstreetmap.org" in tile_url:
+            tile_url = "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+        basemap = MapTileConfig(
+            provider=provider,
+            tile_url=tile_url,
+            style_url=self._settings.map_style_url or None,
+            attribution=_TILE_ATTRIBUTIONS.get(provider, OSM_ODBL_ATTRIBUTION),
+            geocoder_provider=self._settings.geocoder_provider,
+            geocoder_attribution=OSM_ODBL_ATTRIBUTION,
+        )
+        layers = [
+            MapLayerDescriptor(
+                layer_id="ground_stations",
+                label="Measured Air Monitoring Stations",
+                source_kind="ground_observation",
+                default_enabled=True,
+                available=self._cpcb.is_configured() or self._openaq.is_configured(),
+                attribution="CPCB / data.gov.in OGD and OpenAQ v3 station contributors",
+                note="Ground-measured station readings separated strictly by agency and sensor type.",
+            ),
+            MapLayerDescriptor(
+                layer_id="reported_official_aqi",
+                label="India CPCB Official NAQI Stations",
+                source_kind="reported_official_aqi",
+                default_enabled=False,
+                available=self._cpcb.is_configured(),
+                attribution="CPCB / State Pollution Control Boards via data.gov.in OGD",
+                note="Official CPCB AQI only where 16h/8h rules & >=3 pollutants qualify.",
+            ),
+            MapLayerDescriptor(
+                layer_id="forecast_grid",
+                label="Atmospheric Model Forecast Grid (CAMS)",
+                source_kind="model_forecast",
+                default_enabled=False,
+                available=self._settings.airwise_enable_cams_forecast,
+                attribution="Open-Meteo Air Quality API / Copernicus CAMS Global (non-commercial)",
+                note="Coarse ~45 km modelled surface estimates; never direct ground measurements.",
+            ),
+            MapLayerDescriptor(
+                layer_id="weather_context",
+                label="Wind & Meteorology Dispersal Context",
+                source_kind="weather_context",
+                default_enabled=False,
+                available=self._weather.is_configured(),
+                attribution="Open-Meteo Weather API (non-commercial model grid)",
+                note="Wind speed/direction, temperature, humidity, and rain affecting pollutant dispersion.",
+            ),
+            MapLayerDescriptor(
+                layer_id="fire_hotspots",
+                label="Satellite Thermal Hotspots (NASA FIRMS)",
+                source_kind="satellite_detection",
+                default_enabled=False,
+                available=self._firms.is_configured(),
+                attribution="NASA FIRMS NRT VIIRS detections",
+                note="Thermal anomalies only; does not confirm local air pollution causality.",
+            ),
+            MapLayerDescriptor(
+                layer_id="admin_boundaries",
+                label="Administrative Boundaries & OSM Spatial Context",
+                source_kind="spatial_context",
+                default_enabled=True,
+                available=True,
+                attribution=f"{GEOBOUNDARIES_ATTRIBUTION}; {OSM_ODBL_ATTRIBUTION}",
+                note="Administrative areas for spatial reference.",
+            ),
+        ]
+        return MapConfigResponse(
+            basemap=basemap,
+            default_center=LocationInfo(latitude=22.9734, longitude=78.6569, display_name="India"),
+            default_zoom=5,
+            layers=layers,
+        )
+
+    async def get_map_stations(
+        self,
+        *,
+        bbox_str: str,
+        zoom: int = 10,
+        provider: str | None = None,
+        pollutant: str | None = None,
+        limit: int = 150,
+    ) -> MapStationsResponse:
+        bbox = parse_and_validate_bbox(bbox_str, max_lon_span=35.0, max_lat_span=35.0)
+        stations: list[MapStationItem] = []
+        sources_queried: list[str] = []
+        limitations: list[str] = []
+        any_stale = False
+
+        want_cpcb = provider in (None, "", "all", "cpcb_ogd")
+        want_openaq = provider in (None, "", "all", "openaq_v3")
+
+        if want_cpcb:
+            if self._cpcb.is_configured():
+                try:
+                    cpcb_rows, stale = await self._cpcb.fetch_stations(bbox=bbox, limit=min(limit, 300))
+                    stations.extend(cpcb_record_to_map_station(r) for r in cpcb_rows)
+                    sources_queried.append("cpcb_ogd")
+                    any_stale = any_stale or stale
+                except UpstreamAdapterError as exc:
+                    limitations.append(f"CPCB data.gov.in station query error: {exc.message}")
+            else:
+                limitations.append("CPCB data.gov.in adapter disabled or API key/resource ID unconfigured.")
+
+        if want_openaq:
+            if self._openaq.is_configured():
+                try:
+                    oaq_rows, stale = await self._openaq.fetch_locations_in_bbox(bbox=bbox, limit=min(limit, 200))
+                    stations.extend(openaq_record_to_map_station(r) for r in oaq_rows)
+                    sources_queried.append("openaq_v3")
+                    any_stale = any_stale or stale
+                except UpstreamAdapterError as exc:
+                    limitations.append(f"OpenAQ v3 bbox query error: {exc.message}")
+            else:
+                limitations.append("OpenAQ v3 adapter disabled or API key unconfigured.")
+
+        if pollutant:
+            filtered = [st for st in stations if any(p.pollutant == pollutant for p in st.pollutants)]
+            stations = filtered
+
+        stations = stations[:limit]
+
+        clusters: list[MapClusterItem] = []
+        clustered = zoom < 8 and len(stations) > 12
+        if clustered:
+            cell_deg = 2.0 if zoom <= 4 else (1.0 if zoom <= 6 else 0.5)
+            groups: dict[tuple[int, int], list[MapStationItem]] = defaultdict(list)
+            for st in stations:
+                gx = int((st.longitude + 180.0) / cell_deg)
+                gy = int((st.latitude + 90.0) / cell_deg)
+                groups[(gx, gy)].append(st)
+            for (gx, gy), group in groups.items():
+                avg_lat = round(sum(s.latitude for s in group) / len(group), 4)
+                avg_lon = round(sum(s.longitude for s in group) / len(group), 4)
+                clusters.append(
+                    MapClusterItem(
+                        cluster_id=f"cluster:z{zoom}:{gx}:{gy}",
+                        latitude=avg_lat,
+                        longitude=avg_lon,
+                        station_count=len(group),
+                        providers=sorted({s.provider for s in group}),
+                        sample_names=[s.name for s in group[:3]],
+                    )
+                )
+
+        return MapStationsResponse(
+            bbox=[bbox[0], bbox[1], bbox[2], bbox[3]],
+            zoom=zoom,
+            clustered=clustered,
+            clusters=clusters,
+            stations=[] if clustered else stations,
+            stale=any_stale,
+            sources_queried=sources_queried,
+            limitations=limitations,
+        )
+
+    async def get_station_detail(self, station_id: str) -> StationDetailResponse:
+        if station_id.startswith("openaq:"):
+            raw_id = station_id[len("openaq:") :]
+            if not raw_id.isdigit():
+                raise APIError(422, "VALIDATION_ERROR", "Invalid OpenAQ station identifier.")
+            try:
+                loc = await self._openaq.fetch_location_detail(int(raw_id))
+            except UpstreamAdapterError as exc:
+                code = 404 if exc.code == "UPSTREAM_NOT_FOUND" else 503
+                raise APIError(code, exc.code, exc.message) from exc
+            station = openaq_record_to_map_station(loc)
+            return StationDetailResponse(
+                station=station,
+                methodology="OpenAQ v3 continuous station metadata and latest reported sensor snapshot.",
+                provenance_note=f"Measured station operated by {loc.provider_name}. Attribution preserved.",
+                limitations=[
+                    "Single latest reading shown; compute Indian CPCB NAQI only with >=16h multi-pollutant series.",
+                ],
+            )
+
+        if station_id.startswith("cpcb:"):
+            if not self._cpcb.is_configured():
+                raise APIError(503, "SOURCE_UNAVAILABLE", "CPCB data.gov.in adapter is not configured.")
+            try:
+                rows, _ = await self._cpcb.fetch_stations(limit=500)
+            except UpstreamAdapterError as exc:
+                raise APIError(503, exc.code, exc.message) from exc
+            for r in rows:
+                if r.station_id == station_id:
+                    station = cpcb_record_to_map_station(r)
+                    return StationDetailResponse(
+                        station=station,
+                        methodology="Official CPCB 2014 NAQI sub-index rules (minimum 3 pollutants incl. PM2.5 or PM10).",
+                        provenance_note="Data sourced via official registered data.gov.in OGD CPCB dataset.",
+                        limitations=[] if station.computed_cpcb_aqi else ["Station metrics reflect latest OGD bulletin only."],
+                    )
+            raise APIError(404, "STATION_NOT_FOUND", f"CPCB station '{station_id}' not found in current bulletin.")
+
+        raise APIError(422, "VALIDATION_ERROR", "Station ID must carry a valid 'cpcb:' or 'openaq:' namespace prefix.")
+
+    async def get_station_observations(
+        self,
+        station_id: str,
+        *,
+        parameter: str = "pm2_5",
+        mode: str = "hours",
+        limit: int = 72,
+    ) -> StationObservationsResponse:
+        if station_id.startswith("openaq:"):
+            raw_id = station_id[len("openaq:") :]
+            if not raw_id.isdigit():
+                raise APIError(422, "VALIDATION_ERROR", "Invalid OpenAQ station ID.")
+            try:
+                detail = await self._openaq.fetch_location_detail(int(raw_id))
+            except UpstreamAdapterError as exc:
+                raise APIError(503, exc.code, exc.message) from exc
+            sensor = detail.sensors.get(parameter)
+            if sensor is None:
+                if not detail.sensors:
+                    raise APIError(404, "SENSOR_NOT_FOUND", f"No supported pollutant sensors on station {station_id}.")
+                sensor = next(iter(detail.sensors.values()))
+            series_mode = "measurements" if mode == "measurements" else "hours"
+            pts = await self._openaq.fetch_sensor_observations(
+                sensor.sensor_id,
+                parameter=sensor.parameter,
+                unit=sensor.unit,
+                mode=series_mode,
+                limit=limit,
+            )
+            return StationObservationsResponse(
+                station_id=station_id,
+                provider="openaq_v3",
+                parameter=sensor.parameter,
+                unit=sensor.unit,
+                averaging_period="1h" if series_mode == "hours" else "raw_sample",
+                points=[
+                    StationSeriesPoint(
+                        observed_at=p.observed_at,
+                        value=p.value,
+                        unit=p.unit,
+                        parameter=p.parameter,
+                        averaging_period=p.averaging_period,
+                        sensor_id=p.sensor_id,
+                    )
+                    for p in pts
+                ],
+                attribution=f"{detail.provider_name} via OpenAQ v3",
+                limitations=["Station series represents ground measurements at monitor coordinates only."],
+            )
+
+        if station_id.startswith("cpcb:"):
+            detail_resp = await self.get_station_detail(station_id)
+            st = detail_resp.station
+            match = next((p for p in st.pollutants if p.pollutant == parameter), st.pollutants[0] if st.pollutants else None)
+            points: list[StationSeriesPoint] = []
+            if match is not None and st.observed_at is not None:
+                points.append(
+                    StationSeriesPoint(
+                        observed_at=st.observed_at,
+                        value=match.value,
+                        unit=match.unit,
+                        parameter=match.pollutant,
+                        averaging_period=match.averaging_period,
+                    )
+                )
+            return StationObservationsResponse(
+                station_id=station_id,
+                provider="cpcb_ogd",
+                parameter=match.pollutant if match else parameter,
+                unit=match.unit if match else "µg/m³",
+                averaging_period=match.averaging_period if match else "latest_ogd",
+                points=points,
+                attribution=st.agency,
+                limitations=["data.gov.in OGD returns latest station snapshot; multi-hour rolling archive requires historical ingestion."],
+            )
+
+        raise APIError(422, "VALIDATION_ERROR", "Unsupported station namespace.")
+
+    async def get_weather_context(self, *, latitude: float, longitude: float, forecast_days: int = 2) -> WeatherContextResponse:
+        try:
+            dataset, stale = await self._weather.fetch_weather(latitude=latitude, longitude=longitude, forecast_days=forecast_days)
+        except UpstreamAdapterError as exc:
+            raise APIError(503, exc.code, exc.message) from exc
+
+        def _snap(pt) -> WeatherContextSnapshot:
+            return WeatherContextSnapshot(
+                timestamp=pt.timestamp,
+                temperature_2m_c=pt.temperature_2m_c,
+                relative_humidity_2m_pct=pt.relative_humidity_2m_pct,
+                precipitation_mm=pt.precipitation_mm,
+                wind_speed_10m_kmh=pt.wind_speed_10m_kmh,
+                wind_direction_10m_deg=pt.wind_direction_10m_deg,
+            )
+
+        return WeatherContextResponse(
+            location=LocationInfo(latitude=dataset.latitude, longitude=dataset.longitude, display_name=None),
+            provider=dataset.provider,
+            attribution=dataset.attribution,
+            retrieved_at=dataset.retrieved_at,
+            freshness=dataset.freshness,
+            stale=stale,
+            current=_snap(dataset.current) if dataset.current else None,
+            hourly=[_snap(pt) for pt in dataset.hourly],
+            limitations=["Meteorological dispersal model grid context only; not ground weather station telemetry."],
+        )
+
+    async def get_fire_hotspots(self, *, bbox_str: str, days: int = 1, limit: int = 250) -> FireHotspotsResponse:
+        bbox = parse_and_validate_bbox(bbox_str, max_lon_span=30.0, max_lat_span=30.0)
+        try:
+            rows, stale = await self._firms.fetch_hotspots(bbox=bbox, days=days, limit=limit)
+        except UpstreamAdapterError as exc:
+            raise APIError(503, exc.code, exc.message) from exc
+
+        return FireHotspotsResponse(
+            bbox=[bbox[0], bbox[1], bbox[2], bbox[3]],
+            days=days,
+            hotspots=[
+                FireHotspotItem(
+                    hotspot_id=h.hotspot_id,
+                    latitude=h.latitude,
+                    longitude=h.longitude,
+                    acquired_at=h.acquired_at,
+                    satellite=h.satellite,
+                    instrument=h.instrument,
+                    confidence=h.confidence,
+                    frp_mw=h.frp_mw,
+                    daynight=h.daynight,
+                    freshness=h.freshness,
+                )
+                for h in rows
+            ],
+            attribution="NASA FIRMS VIIRS NRT",
+            stale=stale,
+            advisory_note="Thermal hotspot detections from orbital imagery only; do not infer direct local pollution causality.",
+            limitations=["Cloud cover and satellite overpass gaps can omit active fires."],
+        )
+
+    async def get_map_context(
+        self,
+        *,
+        bbox_str: str,
+        include_weather: bool = True,
+        include_fires: bool = False,
+        days: int = 1,
+    ) -> MapContextResponse:
+        min_lon, min_lat, max_lon, max_lat = parse_and_validate_bbox(bbox_str, max_lon_span=30.0, max_lat_span=30.0)
+        center_lat = round((min_lat + max_lat) / 2.0, 4)
+        center_lon = round((min_lon + max_lon) / 2.0, 4)
+        limitations: list[str] = []
+
+        weather_resp: WeatherContextResponse | None = None
+        if include_weather:
+            if self._weather.is_configured():
+                try:
+                    weather_resp = await self.get_weather_context(latitude=center_lat, longitude=center_lon, forecast_days=1)
+                except APIError as exc:
+                    limitations.append(f"Weather overlay unavailable: {exc.message}")
+            else:
+                limitations.append("Weather overlay disabled on server.")
+
+        fires_resp: FireHotspotsResponse | None = None
+        if include_fires:
+            if self._firms.is_configured():
+                try:
+                    fires_resp = await self.get_fire_hotspots(bbox_str=bbox_str, days=days, limit=150)
+                except APIError as exc:
+                    limitations.append(f"Satellite fire overlay unavailable: {exc.message}")
+            else:
+                limitations.append("NASA FIRMS satellite fire overlay disabled or MAP_KEY not configured.")
+
+        boundaries = BoundaryCoverageSummary(
+            country_code=None,
+            admin_levels=["ADM0", "ADM1", "ADM2"],
+            attribution=f"{GEOBOUNDARIES_ATTRIBUTION}; {OSM_ODBL_ATTRIBUTION}",
+            license="CC BY 4.0 (geoBoundaries) / ODbL (OpenStreetMap)",
+            limitations=["Vector boundary tiles/GeoJSON metadata must display source attribution permanently."],
+        )
+        return MapContextResponse(
+            bbox=[min_lon, min_lat, max_lon, max_lat],
+            weather=weather_resp,
+            fires=fires_resp,
+            boundaries=boundaries,
+            limitations=limitations,
+        )
+
+    async def get_coverage(self, *, latitude: float, longitude: float) -> CoverageAreaResponse:
+        place = await self._geocoder.reverse_geocode(latitude=latitude, longitude=longitude)
+        providers: list[str] = []
+        limitations: list[str] = []
+        nearest_count = 0
+        has_cpcb = False
+        has_openaq = False
+
+        if self._cpcb.is_configured():
+            try:
+                hits, _ = await self._cpcb.find_nearest_stations(latitude=latitude, longitude=longitude, max_km=50.0, limit=10)
+                if hits:
+                    has_cpcb = True
+                    nearest_count += len(hits)
+                    providers.append("cpcb_ogd")
+            except UpstreamAdapterError as exc:
+                limitations.append(f"CPCB coverage lookup failed: {exc.message}")
+
+        if self._openaq.is_configured():
+            try:
+                hits_oaq, _ = await self._openaq.fetch_locations_near(latitude=latitude, longitude=longitude, radius_m=25000, limit=10)
+                if hits_oaq:
+                    has_openaq = True
+                    nearest_count += len(hits_oaq)
+                    providers.append("openaq_v3")
+            except UpstreamAdapterError as exc:
+                limitations.append(f"OpenAQ coverage lookup failed: {exc.message}")
+
+        has_cams = self._settings.airwise_enable_cams_forecast and self._settings.airwise_open_meteo_non_commercial_confirmed
+        if has_cams:
+            providers.append("open_meteo_cams")
+        if self._weather.is_configured():
+            providers.append("open_meteo_weather")
+        if self._firms.is_configured():
+            providers.append("nasa_firms")
+
+        return CoverageAreaResponse(
+            location=LocationInfo(latitude=latitude, longitude=longitude, display_name=place.display_name),
+            nearest_stations_count=nearest_count,
+            providers_available=providers,
+            has_official_cpcb=has_cpcb,
+            has_openaq=has_openaq,
+            has_forecast_grid=has_cams,
+            has_weather_context=self._weather.is_configured(),
+            has_fire_hotspots=self._firms.is_configured(),
+            boundary_metadata=BoundaryCoverageSummary(
+                country_code=place.country_code,
+                admin_levels=["ADM0", "ADM1", "ADM2"],
+                attribution=f"{GEOBOUNDARIES_ATTRIBUTION}; {OSM_ODBL_ATTRIBUTION}",
+                license="CC BY 4.0 / ODbL",
+                limitations=[],
+            ),
+            limitations=limitations,
+        )
+
+    async def search_places(self, *, query: str, limit: int = 5) -> PlaceSearchResponse:
+        try:
+            places = await self._geocoder.search_places(query, limit=limit)
+        except UpstreamAdapterError as exc:
+            raise APIError(503, exc.code, exc.message) from exc
+        return PlaceSearchResponse(
+            query=query,
+            results=[
+                PlaceSearchItem(
+                    display_name=p.display_name,
+                    short_name=p.short_name,
+                    latitude=p.latitude,
+                    longitude=p.longitude,
+                    country_code=p.country_code,
+                    admin_area=p.admin_area,
+                    provider=p.provider,
+                    attribution=p.attribution,
+                )
+                for p in places
+            ],
+            attribution=OSM_ODBL_ATTRIBUTION,
+            limitations=["Explicit place submission only (autocomplete disabled to honor Nominatim 1 req/s rate rules)."],
+        )
+
+    async def reverse_place(self, *, latitude: float, longitude: float) -> PlaceSearchResponse:
+        p = await self._geocoder.reverse_geocode(latitude=latitude, longitude=longitude)
+        return PlaceSearchResponse(
+            query=f"{latitude:.4f},{longitude:.4f}",
+            results=[
+                PlaceSearchItem(
+                    display_name=p.display_name,
+                    short_name=p.short_name,
+                    latitude=p.latitude,
+                    longitude=p.longitude,
+                    country_code=p.country_code,
+                    admin_area=p.admin_area,
+                    provider=p.provider,
+                    attribution=p.attribution,
+                )
+            ],
+            attribution=OSM_ODBL_ATTRIBUTION,
+            limitations=[],
+        )

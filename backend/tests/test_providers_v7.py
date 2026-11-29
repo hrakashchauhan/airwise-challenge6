@@ -1,0 +1,243 @@
+"""Tests for AIRWISE v7 environmental adapters and strict NO_DEMO_POLICY enforcement."""
+from __future__ import annotations
+
+import json
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.adapters.data_gov_cpcb import CpcbOgdAdapter
+from app.adapters.nasa_firms import NasaFirmsAdapter
+from app.adapters.open_meteo_cams import UpstreamAdapterError
+from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
+from app.adapters.openaq_v3 import OpenAQv3Adapter
+from app.adapters.places_geocoder import PlacesGeocoderAdapter
+from app.errors import APIError
+from app.main import create_app
+from tests.conftest import make_test_settings
+
+
+def test_production_never_allows_demo_mode_or_demo_source_status() -> None:
+    prod_settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="demo",
+        airwise_enable_cams_forecast=False,
+        airwise_demo_fallback_on_error=True,
+    )
+    assert prod_settings.is_demo_allowed() is False
+    assert prod_settings.is_test_error_fallback_allowed() is False
+
+    app = create_app(prod_settings)
+    with TestClient(app) as client:
+        status_resp = client.get("/api/v1/source-status")
+        assert status_resp.status_code == 200
+        providers = {item["provider"]: item for item in status_resp.json()["sources"]}
+        assert "demo_fixture" not in providers
+
+        air_resp = client.get("/api/v1/air/summary", params={"latitude": 28.61, "longitude": 77.20})
+        assert air_resp.status_code == 503
+        assert air_resp.json()["error"]["code"] == "SOURCE_UNAVAILABLE"
+
+
+async def test_cpcb_ogd_adapter_groups_rows_converts_ist_and_flags_anomalies() -> None:
+    ogd_payload = {
+        "records": [
+            {
+                "station": "ITO, Delhi - CPCB",
+                "city": "Delhi",
+                "state": "Delhi",
+                "latitude": "28.6286",
+                "longitude": "77.2410",
+                "pollutant_id": "PM2.5",
+                "pollutant_avg": "95",
+                "pollutant_min": "40",
+                "pollutant_max": "160",
+                "last_update": "30-11-2026 02:30:00",
+                "aqi": "217",
+                "predominant_parameter": "PM2.5",
+            },
+            {
+                "station": "ITO, Delhi - CPCB",
+                "city": "Delhi",
+                "state": "Delhi",
+                "latitude": "28.6286",
+                "longitude": "77.2410",
+                "pollutant_id": "PM10",
+                "pollutant_avg": "180",
+                "last_update": "30-11-2026 02:30:00",
+            },
+            {
+                "station": "ITO, Delhi - CPCB",
+                "city": "Delhi",
+                "state": "Delhi",
+                "latitude": "28.6286",
+                "longitude": "77.2410",
+                "pollutant_id": "CO",
+                "pollutant_avg": "-12",  # Negative sensor spike -> anomaly flagged
+                "last_update": "30-11-2026 02:30:00",
+            },
+        ]
+    }
+    transport = httpx.MockTransport(lambda _req: httpx.Response(200, json=ogd_payload))
+    adapter = CpcbOgdAdapter(
+        enabled=True,
+        api_key="super-secret-ogd-key",
+        resource_id="res-123",
+        http_transport=transport,
+    )
+    stations, stale = await adapter.fetch_stations(bbox=(76.5, 28.0, 78.0, 29.0))
+    assert not stale
+    assert len(stations) == 1
+    st = stations[0]
+    assert st.source_kind == "ground_observation"
+    assert st.reported_official_aqi == 217
+    assert st.has_anomalies is True
+    assert st.readings["pm2_5"].unit == "µg/m³"
+    assert st.readings["co"].anomaly_flag is True
+    assert st.observed_at is not None and st.observed_at.hour == 21  # 02:30 IST == 21:00 UTC prev day
+
+
+async def test_openaq_v3_adapter_fetches_locations_detail_and_hours() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("X-API-Key") == "openaq-test-key"
+        path = request.url.path
+        if path == "/v3/locations":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": 2178,
+                            "name": "Pusa, Delhi",
+                            "locality": "New Delhi",
+                            "country": {"code": "IN"},
+                            "coordinates": {"latitude": 28.6396, "longitude": 77.1462},
+                            "provider": {"name": "CPCB"},
+                            "owner": {"name": "Government of India"},
+                            "isMonitor": True,
+                            "isMobile": False,
+                            "datetimeLast": {"utc": "2026-11-29T20:00:00Z"},
+                            "sensors": [{"id": 9001, "parameter": {"name": "pm25", "units": "µg/m³"}}],
+                        }
+                    ]
+                },
+            )
+        if path == "/v3/locations/2178":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": 2178,
+                            "name": "Pusa, Delhi",
+                            "locality": "New Delhi",
+                            "country": {"code": "IN"},
+                            "coordinates": {"latitude": 28.6396, "longitude": 77.1462},
+                            "provider": {"name": "CPCB"},
+                            "isMonitor": True,
+                            "sensors": [{"id": 9001, "parameter": {"name": "pm25", "units": "µg/m³"}}],
+                        }
+                    ]
+                },
+            )
+        if path == "/v3/locations/2178/latest":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"sensorsId": 9001, "value": 88.4, "datetime": {"utc": "2026-11-29T20:00:00Z"}}
+                    ]
+                },
+            )
+        if path == "/v3/sensors/9001/hours":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "value": 81.2,
+                            "parameter": {"name": "pm25", "units": "µg/m³"},
+                            "period": {"datetimeTo": {"utc": "2026-11-29T19:00:00Z"}},
+                        },
+                        {
+                            "value": 88.4,
+                            "parameter": {"name": "pm25", "units": "µg/m³"},
+                            "period": {"datetimeTo": {"utc": "2026-11-29T20:00:00Z"}},
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404, json={"results": []})
+
+    adapter = OpenAQv3Adapter(enabled=True, api_key="openaq-test-key", http_transport=httpx.MockTransport(handler))
+    locs, stale = await adapter.fetch_locations_in_bbox(bbox=(76.5, 28.0, 78.0, 29.0))
+    assert not stale and len(locs) == 1
+    detail = await adapter.fetch_location_detail(2178)
+    assert detail.sensors["pm2_5"].value == 88.4
+    series = await adapter.fetch_sensor_observations(9001, parameter="pm2_5", mode="hours")
+    assert [pt.value for pt in series] == [81.2, 88.4]
+    assert series[0].averaging_period == "1h"
+
+
+async def test_weather_firms_and_geocoder_adapters() -> None:
+    # Weather non-commercial guard
+    blocked_weather = OpenMeteoWeatherAdapter(enabled=True, non_commercial_confirmed=False)
+    with pytest.raises(UpstreamAdapterError):
+        await blocked_weather.fetch_weather(latitude=28.61, longitude=77.20)
+
+    weather_payload = {
+        "latitude": 28.625,
+        "longitude": 77.25,
+        "hourly": {
+            "time": ["2026-11-29T18:00", "2026-11-29T19:00"],
+            "temperature_2m": [18.4, 17.9],
+            "relative_humidity_2m": [68, 71],
+            "precipitation": [0.0, 0.0],
+            "wind_speed_10m": [6.5, 5.2],
+            "wind_direction_10m": [290, 295],
+        },
+    }
+    weather = OpenMeteoWeatherAdapter(
+        enabled=True,
+        non_commercial_confirmed=True,
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=weather_payload)),
+    )
+    w_data, _ = await weather.fetch_weather(latitude=28.61, longitude=77.20)
+    assert w_data.source_kind == "weather_context"
+    assert w_data.current is not None and w_data.current.wind_speed_10m_kmh in (6.5, 5.2)
+
+    # NASA FIRMS CSV parser
+    firms_csv = (
+        "latitude,longitude,brightness,scan,track,acq_date,acq_time,satellite,instrument,confidence,version,bright_t31,frp,daynight\n"
+        "30.912,75.854,321.5,0.4,0.4,2026-11-29,0815,N,VIIRS,high,2.0NRT,292.1,14.8,D\n"
+    )
+    firms = NasaFirmsAdapter(
+        enabled=True,
+        map_key="firms-key",
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=firms_csv)),
+    )
+    fires, _ = await firms.fetch_hotspots(bbox=(74.0, 29.0, 77.0, 32.0))
+    assert len(fires) == 1
+    assert fires[0].source_kind == "satellite_detection"
+    assert fires[0].frp_mw == 14.8
+
+    # Geocoder short query validation + 1 req/s Nominatim rate limit
+    geocoder = PlacesGeocoderAdapter(
+        provider="nominatim",
+        http_transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json=[{"lat": "9.9312", "lon": "76.2673", "display_name": "Kochi, Kerala, India", "address": {"city": "Kochi", "state": "Kerala", "country_code": "in"}}],
+            )
+        ),
+    )
+    with pytest.raises(APIError) as exc_short:
+        await geocoder.search_places("k")
+    assert exc_short.value.status_code == 422
+
+    first = await geocoder.search_places("Kochi")
+    assert len(first) == 1 and first[0].short_name == "Kochi"
+    # Second distinct un-cached query within 1.1s triggers global 1 req/s rate guard cleanly
+    with pytest.raises(APIError) as exc_rate:
+        await geocoder.search_places("Trivandrum")
+    assert exc_rate.value.status_code == 429

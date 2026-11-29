@@ -1,0 +1,204 @@
+"""Integration tests for AIRWISE v7 geospatial map endpoints, current multi-source air, and grounded explainer."""
+from __future__ import annotations
+
+import json
+import httpx
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from tests.conftest import make_open_meteo_payload, make_test_settings
+
+
+def _make_full_v7_transport() -> httpx.MockTransport:
+    cams = make_open_meteo_payload(hours=24, pm25_value=74.0, pm10_value=122.0)
+    cpcb_records = {
+        "records": [
+            {
+                "station": f"Delhi Station {i}",
+                "city": "Delhi",
+                "state": "Delhi",
+                "latitude": str(28.50 + i * 0.03),
+                "longitude": str(77.10 + i * 0.03),
+                "pollutant_id": "PM2.5",
+                "pollutant_avg": str(92.0 + i),
+                "last_update": "30-11-2026 02:00:00",
+                "aqi": str(210 + i),
+            }
+            for i in range(15)
+        ]
+    }
+    openaq_locs = {
+        "results": [
+            {
+                "id": 555,
+                "name": "US Embassy New Delhi",
+                "locality": "Chanakyapuri",
+                "country": {"code": "IN"},
+                "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
+                "provider": {"name": "AirNow"},
+                "isMonitor": True,
+                "datetimeLast": {"utc": "2026-11-29T20:00:00Z"},
+                "sensors": [{"id": 777, "parameter": {"name": "pm25", "units": "µg/m³"}}],
+            }
+        ]
+    }
+    weather = {
+        "latitude": 28.625,
+        "longitude": 77.25,
+        "hourly": {
+            "time": ["2026-11-29T20:00", "2026-11-29T21:00"],
+            "temperature_2m": [16.5, 16.0],
+            "relative_humidity_2m": [72, 74],
+            "precipitation": [0.0, 0.0],
+            "wind_speed_10m": [5.8, 5.1],
+            "wind_direction_10m": [280, 285],
+        },
+    }
+    firms = (
+        "latitude,longitude,acq_date,acq_time,satellite,instrument,confidence,frp,daynight\n"
+        "28.812,77.310,2026-11-29,0815,N,VIIRS,high,11.2,D\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path
+        if "air-quality-api.open-meteo.com" in host:
+            return httpx.Response(200, json=cams)
+        if "api.open-meteo.com" in host:
+            return httpx.Response(200, json=weather)
+        if "api.data.gov.in" in host:
+            return httpx.Response(200, json=cpcb_records)
+        if "api.openaq.org" in host:
+            if path == "/v3/locations":
+                return httpx.Response(200, json=openaq_locs)
+            if path == "/v3/locations/555":
+                return httpx.Response(200, json=openaq_locs)
+            if path == "/v3/locations/555/latest":
+                return httpx.Response(200, json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": "2026-11-29T20:00:00Z"}}]})
+            if path == "/v3/sensors/777/hours":
+                return httpx.Response(200, json={"results": [{"value": 98.5, "parameter": {"name": "pm25", "units": "µg/m³"}, "period": {"datetimeTo": {"utc": "2026-11-29T20:00:00Z"}}}]})
+        if "firms.modaps.eosdis.nasa.gov" in host:
+            return httpx.Response(200, text=firms)
+        return httpx.Response(404, json={"error": "unmocked"})
+
+    return httpx.MockTransport(handler)
+
+
+def test_map_config_stations_clustering_context_and_coverage() -> None:
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=True,
+        airwise_enable_open_meteo_weather=True,
+        airwise_enable_live_cpcb=True,
+        data_gov_in_api_key="test-ogd",
+        data_gov_in_resource_id="res-ogd",
+        airwise_enable_openaq=True,
+        openaq_api_key="test-oaq",
+        airwise_enable_firms_fire=True,
+        nasa_firms_map_key="test-firms",
+        geocoder_provider="local_index",
+    )
+    app = create_app(settings, http_transport=_make_full_v7_transport())
+
+    with TestClient(app) as client:
+        # 1. Map config & layer descriptors
+        cfg_resp = client.get("/api/v1/map/config")
+        assert cfg_resp.status_code == 200
+        cfg = cfg_resp.json()
+        layer_ids = {l["layer_id"] for l in cfg["layers"]}
+        assert {"ground_stations", "reported_official_aqi", "forecast_grid", "weather_context", "fire_hotspots", "admin_boundaries"}.issubset(layer_ids)
+
+        # 2. Invalid bbox & giant bbox rejected with 422
+        assert client.get("/api/v1/map/stations", params={"bbox": "78,28,77,29"}).status_code == 422
+        assert client.get("/api/v1/map/stations", params={"bbox": "-100,-50,100,50"}).status_code == 422
+
+        # 3. Zoomed-out stations -> clustered server-side when >12 stations
+        clustered_resp = client.get("/api/v1/map/stations", params={"bbox": "76.8,28.3,77.6,29.0", "zoom": 6})
+        assert clustered_resp.status_code == 200
+        clustered = clustered_resp.json()
+        assert clustered["clustered"] is True
+        assert sum(c["station_count"] for c in clustered["clusters"]) == 16
+
+        # 4. Zoomed-in stations -> individual station markers
+        detailed_resp = client.get("/api/v1/map/stations", params={"bbox": "76.8,28.3,77.6,29.0", "zoom": 11})
+        assert detailed_resp.status_code == 200
+        detailed = detailed_resp.json()
+        assert detailed["clustered"] is False
+        assert len(detailed["stations"]) == 16
+
+        # 5. Station detail & time series for OpenAQ
+        st_detail = client.get("/api/v1/stations/openaq:555")
+        assert st_detail.status_code == 200
+        assert st_detail.json()["station"]["provider"] == "openaq_v3"
+        st_obs = client.get("/api/v1/stations/openaq:555/observations")
+        assert st_obs.status_code == 200
+        assert st_obs.json()["points"][0]["value"] == 98.5
+
+        # 6. Current multi-source endpoint separates ground observations vs model forecast vs weather
+        curr = client.get("/api/v1/air-quality/current", params={"latitude": 28.6139, "longitude": 77.2090})
+        assert curr.status_code == 200
+        curr_data = curr.json()
+        assert len(curr_data["ground_observations"]) >= 1
+        assert curr_data["model_forecast_context"]["record_type"] == "forecast"
+        assert curr_data["weather_context"]["wind_speed_10m_kmh"] in (5.8, 5.1)
+
+        # 7. Map context + fires + coverage + places search/reverse
+        ctx = client.get("/api/v1/map/context", params={"bbox": "76.8,28.3,77.6,29.0", "include_weather": "true", "include_fires": "true"})
+        assert ctx.status_code == 200
+        assert len(ctx.json()["fires"]["hotspots"]) == 1
+        assert "causality" in ctx.json()["fires"]["advisory_note"].lower()
+
+        cov = client.get("/api/v1/coverage", params={"latitude": 28.6139, "longitude": 77.2090})
+        assert cov.status_code == 200
+        assert cov.json()["has_official_cpcb"] is True
+        assert cov.json()["has_openaq"] is True
+
+        places = client.get("/api/v1/places/search", params={"q": "Kochi"})
+        assert places.status_code == 200
+        assert places.json()["results"][0]["short_name"] == "Kochi"
+        assert "OpenStreetMap" in places.json()["attribution"]
+
+
+def test_assistant_explain_rejects_hallucinated_concentration_numbers() -> None:
+    # OpenAI invents 444.4 µg/m³ when CAMS forecast shows PM2.5 74.0 µg/m³ -> rejected & safe deterministic fallback returned
+    cams = make_open_meteo_payload(hours=24, pm25_value=74.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "air-quality-api.open-meteo.com" in request.url.host:
+            return httpx.Response(200, json=cams)
+        if "api.openai.com" in request.url.host:
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "output_text": json.dumps(
+                        {
+                            "answer": "Measured PM2.5 is 444.4 µg/m³ right now outside.",
+                            "evidence_ids": ["E001"],
+                            "limitations": ["Hallucinated number test"],
+                        }
+                    ),
+                },
+            )
+        return httpx.Response(404)
+
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=True,
+        openai_chat_enabled=True,
+        openai_api_key="sk-test-1234567890",
+        openai_model="gpt-4o-mini",
+    )
+    app = create_app(settings, http_transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/assistant/explain",
+            json={"question": "What does PM2.5 look like today?", "latitude": 28.61, "longitude": 77.20},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ai_enabled"] is False
+    assert body["fallback_reason"] == "ai_ungrounded_claim"
+    assert "444.4" not in body["answer"]

@@ -6,12 +6,14 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.schemas.api import (
+    AccountDeleteResponse,
     ActionHistoryItem,
     ActionListResponse,
     AirCheckHistoryItem,
     AirCheckListResponse,
     AiUsageStatusResponse,
     CoverageReportResponse,
+    CreateSavedPlaceRequest,
     DeleteResultResponse,
     HistoryReportResponse,
     ImportAirChecksRequest,
@@ -22,6 +24,8 @@ from app.schemas.api import (
     RecordActionRequest,
     SaveAirCheckRequest,
     SavePlanRequest,
+    SavedPlaceItem,
+    SavedPlaceListResponse,
     TrendsReportResponse,
     UpdateActionStatusRequest,
     UserPreferencesResponse,
@@ -324,3 +328,37 @@ async def get_ai_usage(
     session: AuthenticatedSession = Depends(require_authenticated_session),
 ) -> AiUsageStatusResponse:
     return await _store(request).get_ai_usage_today(session, request_id=_req_id(request))
+
+
+@router.get("/saved-places", response_model=SavedPlaceListResponse, operation_id="listSavedPlaces")
+async def list_saved_places(
+    request: Request,
+    session: AuthenticatedSession = Depends(require_authenticated_session),
+) -> SavedPlaceListResponse:
+    return await _store(request).list_saved_places(session, request_id=_req_id(request))
+
+
+@router.post("/saved-places", response_model=SavedPlaceItem, operation_id="createSavedPlace", status_code=201)
+async def create_saved_place(
+    request: Request,
+    payload: CreateSavedPlaceRequest,
+    session: AuthenticatedSession = Depends(require_authenticated_session),
+) -> SavedPlaceItem:
+    return await _store(request).create_saved_place(session, payload, request_id=_req_id(request))
+
+
+@router.delete("/saved-places/{place_id}", response_model=DeleteResultResponse, operation_id="deleteSavedPlace")
+async def delete_saved_place(
+    request: Request,
+    place_id: str,
+    session: AuthenticatedSession = Depends(require_authenticated_session),
+) -> DeleteResultResponse:
+    return await _store(request).delete_saved_place(session, place_id, request_id=_req_id(request))
+
+
+@router.delete("", response_model=AccountDeleteResponse, operation_id="deleteAccount")
+async def delete_account(
+    request: Request,
+    session: AuthenticatedSession = Depends(require_authenticated_session),
+) -> AccountDeleteResponse:
+    return await _store(request).delete_user_account(session, request_id=_req_id(request))

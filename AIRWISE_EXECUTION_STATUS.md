@@ -1,16 +1,36 @@
-# AIRWISE Phase 1 — Execution Status Ledger
+# AIRWISE v7 Execution Status — Backend Platform Complete
 
-**Phase:** Phase 1 — Apple-Inspired Frontend Transformation Checkpoint  
-**Branch:** `agent/phase1-apple-frontend` (branched from `origin/main` `67cb714`)  
-**Backend Boundary:** STRICTLY READ-ONLY (`0` backend/schema/contract/deployment files modified; unstaged root `.env.example` untouched)
+- **Branch:** `agent/v7-platform`
+- **Scope Completed:** Full AIRWISE v7 Backend Architecture, Multi-Source Environmental Adapters, India CPCB 2014 NAQI Engine, Geospatial Map Endpoints, Clerk RS256 JWKS + Svix Webhook Verification, Saved Places / Account Deletion Persistence, Grounded OpenAI Claim Validation, Staged PostGIS + Clerk-RLS SQL Migration + Rollback, OpenAPI Contract Sync, and Offline Test Suite.
+- **Preserved Safely:** Unstaged root `.env.example` left untouched; zero database migrations executed against production Supabase (`xvwmvolauhtfslylvfmc`); zero unapproved Render deployments triggered.
 
-| Task ID | Workstream / Deliverable | Owner | Status | Evidence / Notes |
-|---|---|---|---|---|
-| `P1-01` | Repository preservation & baseline build/test audit | Principal Architect | `VERIFIED_DONE` | Branch `agent/phase1-apple-frontend`; baseline `13/13` Vitest, `509.62 kB` single JS chunk recorded; Desktop plan exported |
-| `P1-02` | Reference pack `.agents/`, Personas, Traceability (`REQ-001`–`REQ-028`) & Phase 2 Dependencies (`DEP-01`–`DEP-06`) | Product & Traceability | `VERIFIED_DONE` | Normalized relative links across `docs/*.md` |
-| `P1-03` | Semantic CSS Design System (Light/Dark/System tokens, typography, surfaces, motion) | Principal Architect | `VERIFIED_DONE` | `frontend/src/styles/{tokens,base,components,pages}.css` + `docs/PHASE_1_AIRWISE_DESIGN_SYSTEM.md` |
-| `P1-04` | Domain layer, Evidence registry (`E001`–`E011`), Redirect validation, Bilingual `en`/`hi` & Abortable API/Auth clients | Principal Architect | `VERIFIED_DONE` | `frontend/src/domain/*`, `src/api.ts`, `src/supabase.ts` + `docs/PHASE_1_FRONTEND_DECISIONS.md` |
-| `P1-05` | History API Router, Contexts (`Theme`, `Auth`, `Air`), AppShell & Accessible Component Library | Principal Architect | `VERIFIED_DONE` | `TimeSeriesChart` (`role="group"` + table), `IndiaAirshedMap` (non-overlapping labels), `ConfirmDialog` (Tab trap + stable focus) |
-| `P1-06` | Complete Redesign of all Product Areas & Supabase/Google OAuth PKCE Screens | Frontend Implementation | `VERIFIED_DONE` | Eager `TodayPage` + 6 `React.lazy` routes (`ExploreMapPage`, `PlanPage`, `TrendsHistoryPage`, `SavedAlertsPage`, `SettingsPage`, `AuthPage`) + `docs/PHASE_1_MICROCOPY_AND_INTERACTION_INVENTORY.md` |
-| `P1-07` | Automated Vitest suite & bundle optimization | Principal Architect | `VERIFIED_DONE` | `5` test files, `40/40` tests pass; `npm run build` clean (`97.90 kB` main entry JS, `0` chunk warnings, `0` secret hits) |
-| `P1-08` | Multi-viewport Browser QA (`360px`–`1728px`), Independent Audit & Remediation | Independent QA Verifier | `VERIFIED_DONE` | `24/24` Demo + `6/6` Live Chrome CDP checks (`0` overflow including `360px`/`1024px`, `0` console/JS errors); `docs/PHASE_1_FRONTEND_QA_REPORT.md` |
+## Backend Modules Implemented & Verified
+1. **Configuration & No-Demo Production Policy** ([config.py](backend/app/config.py), [render.yaml](render.yaml))
+   - Defaults to `AIRWISE_DATA_MODE="live"` and `AIRWISE_DEMO_FALLBACK_ON_ERROR=False`.
+   - `is_demo_allowed()` strictly restricted to `APP_ENV="test"` and omitted from `/api/v1/source-status` in non-test environments.
+   - Added typed v7 credential & provider settings (`DATA_GOV_IN_*`, `OPENAQ_API_KEY`, `NASA_FIRMS_MAP_KEY`, `CLERK_*`, `MAP_TILE_*`, `GEOCODER_*`) wrapped in `SecretStr`.
+2. **India CPCB 2014 NAQI Engine** ([india_aqi.py](backend/app/services/india_aqi.py))
+   - Exact piecewise linear sub-indices across `pm2_5`, `pm10`, `no2`, `o3`, `co` (`mg/m³`), `so2`, `nh3`, `pb`.
+   - Strict gate enforcing `>= 3` pollutants, `PM2.5` or `PM10` inclusion, `>= 16h` (`8h` for `CO`/`O3`) completeness, and `source_kind == "ground_observation"`.
+3. **Environmental & Spatial Providers** (`backend/app/adapters/`)
+   - [data_gov_cpcb.py](backend/app/adapters/data_gov_cpcb.py): Official `api.data.gov.in` OGD CPCB station grouping, IST-to-UTC conversion, bbox filtering, statistical anomaly flagging, circuit breaker & bounded TTL cache.
+   - [openaq_v3.py](backend/app/adapters/openaq_v3.py): Separate OpenAQ v3 adapter preserving monitor/sensor/unit/provider provenance, `GlobalRateBudget(55, 60.0)`, and `429 Retry-After` handling.
+   - [open_meteo_weather.py](backend/app/adapters/open_meteo_weather.py): Separated `weather_context` dispersal adapter with explicit non-commercial terms guard.
+   - [nasa_firms.py](backend/app/adapters/nasa_firms.py): Optional NASA FIRMS VIIRS NRT hotspot CSV parser labeled `satellite_detection` with non-causality warning.
+   - [places_geocoder.py](backend/app/adapters/places_geocoder.py): Nominatim `1 req/s` (`GlobalRateBudget(1, 1.1)`) & `local_index` switchable geocoder with permanent OSM/ODbL attribution.
+   - [provider_registry.py](backend/app/adapters/provider_registry.py): Unified provider health status builder.
+4. **Geospatial, Multi-Source Orchestration & Grounded AI** ([air_service.py](backend/app/services/air_service.py), [geospatial_service.py](backend/app/services/geospatial_service.py), [assistant_service.py](backend/app/services/assistant_service.py), [v1.py](backend/app/routers/v1.py))
+   - Added `/api/v1/map/config`, `/api/v1/map/stations` (grid clustering for `zoom < 8` & `> 12` stations), `/api/v1/map/context`, `/api/v1/air-quality/current`, `/api/v1/stations/{station_id}`, `/api/v1/stations/{station_id}/observations`, `/api/v1/forecasts/air-quality`, `/api/v1/context/weather`, `/api/v1/context/fires`, `/api/v1/coverage`, `/api/v1/places/search`, `/api/v1/places/reverse`, `/api/v1/assistant/explain`.
+   - Upgraded OpenAI Responses output validation to reject ungrounded numeric concentration claims not matching retrieved pollutants or verified evidence thresholds.
+5. **Clerk Primary Auth, Svix Webhooks, Saved Places & Account Deletion** ([auth.py](backend/app/security/auth.py), [webhooks.py](backend/app/routers/webhooks.py), [me.py](backend/app/routers/me.py), [supabase_store.py](backend/app/services/supabase_store.py))
+   - Dual-issuer RS256/ES256 JWKS verification supporting Clerk (`sub` as `TEXT`, optional `azp` allowlist) alongside legacy Supabase JWT compatibility.
+   - `POST /api/v1/webhooks/clerk` verifying Svix `v1,<b64>` HMAC-SHA256 + `+/-300s` replay guard and idempotent event handling.
+   - `GET`/`POST`/`DELETE /api/v1/me/saved-places` and `DELETE /api/v1/me`.
+6. **OpenAPI Contract & Staged PostGIS/Clerk-RLS Migration** ([openapi.yaml](contracts/openapi.yaml), [20261130000001_v7_clerk_postgis_multi_source.sql](supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.sql), [20261130000001_v7_clerk_postgis_multi_source.rollback.sql](supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.rollback.sql))
+   - Synchronized OpenAPI spec (38 paths / 48 operations).
+   - Staged PostGIS + GiST + `(select auth.jwt() ->> 'sub')` TEXT RLS policies and paired rollback script.
+
+## External Provisioning Required for Production Cutover (Non-Code Owner Actions)
+1. Provision Clerk Issuer URL, JWKS URL, Secret Key, and Svix Webhook Signing Secret, and configure Clerk third-party JWT trust inside Supabase Auth.
+2. Review and apply `supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.sql` via Supabase SQL Editor or linked CLI.
+3. Supply registered `DATA_GOV_IN_API_KEY` + resource ID, `OPENAQ_API_KEY`, optional `NASA_FIRMS_MAP_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and OpenAI key in Render Dashboard.

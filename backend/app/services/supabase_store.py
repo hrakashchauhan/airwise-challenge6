@@ -12,12 +12,15 @@ from app.config import Settings
 from app.errors import APIError
 from app.logging_utils import emit_event
 from app.schemas.api import (
+    AccountDeleteResponse,
     ActionHistoryItem,
     ActionListResponse,
     AirCheckHistoryItem,
     AirCheckListResponse,
     AiUsageStatusResponse,
     BudgetPreference,
+    ClerkWebhookResponse,
+    CreateSavedPlaceRequest,
     DeleteResultResponse,
     GoalType,
     ImportAirChecksRequest,
@@ -29,6 +32,8 @@ from app.schemas.api import (
     RoutineActivity,
     SaveAirCheckRequest,
     SavePlanRequest,
+    SavedPlaceItem,
+    SavedPlaceListResponse,
     UpdateActionStatusRequest,
     UserPreferencesResponse,
     UserPreferencesUpdateRequest,
@@ -868,4 +873,311 @@ class SupabaseUserDataStore:
             reset_at_utc=reset_at,
             per_minute_limit=self._settings.max_chat_requests_per_minute,
             ai_configured=self._settings.is_ai_configured(),
+        )
+
+    # ------------------------------------------------------------------
+    # Saved Places CRUD (RLS user-forwarded JWT)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _to_saved_place(row: dict[str, Any], session: AuthenticatedSession) -> SavedPlaceItem:
+        owner_id = str(row.get("user_id") or "")
+        assert_resource_owner(session.user, owner_id)
+        return SavedPlaceItem(
+            id=str(row["id"]),
+            user_id=owner_id,
+            label=str(row.get("label") or "Saved Location"),
+            latitude=float(row["latitude"]),
+            longitude=float(row["longitude"]),
+            admin_area=row.get("admin_area"),
+            country_code=row.get("country_code"),
+            notes=row.get("notes"),
+            created_at=_parse_iso_dt(row.get("created_at")),
+        )
+
+    async def list_saved_places(
+        self,
+        session: AuthenticatedSession,
+        *,
+        request_id: str | None = None,
+    ) -> SavedPlaceListResponse:
+        resp = await self._request(
+            "GET",
+            "saved_places",
+            session=session,
+            params={
+                "select": "*",
+                "user_id": f"eq.{session.user.user_id}",
+                "order": "created_at.desc",
+                "limit": "20",
+            },
+            request_id=request_id,
+            route_template="/api/v1/me/saved-places",
+        )
+        rows = resp.json() or []
+        items = [self._to_saved_place(row, session) for row in rows]
+        return SavedPlaceListResponse(items=items, total=len(items))
+
+    async def create_saved_place(
+        self,
+        session: AuthenticatedSession,
+        payload: CreateSavedPlaceRequest,
+        *,
+        request_id: str | None = None,
+    ) -> SavedPlaceItem:
+        existing = await self.list_saved_places(session, request_id=request_id)
+        if existing.total >= 20:
+            raise APIError(422, "SAVED_PLACES_LIMIT_REACHED", "Maximum of 20 saved places allowed per account.")
+        body = {
+            "user_id": session.user.user_id,
+            "label": payload.label.strip(),
+            "latitude": round(payload.latitude, 5),
+            "longitude": round(payload.longitude, 5),
+            "admin_area": payload.admin_area.strip() if payload.admin_area else None,
+            "country_code": payload.country_code.strip().upper() if payload.country_code else None,
+            "notes": payload.notes.strip() if payload.notes else None,
+        }
+        resp = await self._request(
+            "POST",
+            "saved_places",
+            session=session,
+            json_body=body,
+            prefer="return=representation",
+            request_id=request_id,
+            route_template="/api/v1/me/saved-places",
+        )
+        rows = resp.json() or []
+        if not rows:
+            raise APIError(503, "DATABASE_UNAVAILABLE", "Database did not return saved place record.")
+        return self._to_saved_place(rows[0], session)
+
+    async def delete_saved_place(
+        self,
+        session: AuthenticatedSession,
+        place_id: str,
+        *,
+        request_id: str | None = None,
+    ) -> DeleteResultResponse:
+        clean_id = _validate_uuid(place_id, "saved place ID")
+        resp = await self._request(
+            "DELETE",
+            "saved_places",
+            session=session,
+            params={
+                "id": f"eq.{clean_id}",
+                "user_id": f"eq.{session.user.user_id}",
+            },
+            prefer="return=representation",
+            request_id=request_id,
+            route_template="/api/v1/me/saved-places/{place_id}",
+        )
+        rows = resp.json() or []
+        if not rows:
+            raise APIError(404, "NOT_FOUND", "Saved place record was not found.")
+        return DeleteResultResponse(deleted=True, id=clean_id)
+
+    # ------------------------------------------------------------------
+    # Account Deletion & Privileged Clerk Webhook Sync
+    # ------------------------------------------------------------------
+
+    async def _admin_rest_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        json_body: Any = None,
+        prefer: str | None = None,
+    ) -> httpx.Response:
+        """Privileged server-only PostgREST helper (NEVER exposed to normal user CRUD)."""
+        base_url = (self._settings.supabase_url or "").strip().rstrip("/")
+        service_key = self._settings.resolved_service_role_key()
+        if not base_url or not service_key:
+            raise APIError(
+                503,
+                "PRIVILEGED_STORE_NOT_CONFIGURED",
+                "Service-role database credentials are required for server-side lifecycle management.",
+            )
+        headers = {
+            "apikey": service_key,
+            "Authorization": f"Bearer {service_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if prefer:
+            headers["Prefer"] = prefer
+        return await self._client.request(
+            method,
+            f"{base_url}/rest/v1/{path.lstrip('/')}",
+            headers=headers,
+            params=params,
+            json=json_body,
+            timeout=self._settings.upstream_timeout_seconds,
+        )
+
+    async def delete_user_account(
+        self,
+        session: AuthenticatedSession,
+        *,
+        request_id: str | None = None,
+    ) -> AccountDeleteResponse:
+        """Delete user-owned tables and optionally invoke Clerk user deletion when configured."""
+        uid = session.user.user_id
+        deleted_tables: list[str] = []
+
+        # User-owned tables ordered children-before-parents. Uses RLS user session first;
+        # uses service role for server tables if configured.
+        rls_tables = [
+            ("saved_places", "user_id"),
+            ("actions", "user_id"),
+            ("plans", "user_id"),
+            ("air_checks", "user_id"),
+            ("user_preferences", "user_id"),
+            ("user_profiles", "id"),
+        ]
+        for table, col in rls_tables:
+            resp = await self._request(
+                "DELETE",
+                table,
+                session=session,
+                params={col: f"eq.{uid}"},
+                request_id=request_id,
+                route_template="/api/v1/me",
+            )
+            if resp.status_code < 400:
+                deleted_tables.append(table)
+
+        if self._settings.resolved_service_role_key():
+            for table, col in (("app_profiles", "user_id"), ("auth_identity_map", "subject_id"), ("ai_usage_daily", "user_id")):
+                try:
+                    adm_resp = await self._admin_rest_request("DELETE", table, params={col: f"eq.{uid}"})
+                    if adm_resp.status_code < 400:
+                        deleted_tables.append(table)
+                except (APIError, httpx.HTTPError):
+                    pass
+
+        clerk_deleted = False
+        clerk_secret = self._settings.resolved_clerk_secret_key()
+        if clerk_secret and session.user.auth_provider == "clerk":
+            try:
+                c_resp = await self._client.request(
+                    "DELETE",
+                    f"https://api.clerk.com/v1/users/{uid}",
+                    headers={"Authorization": f"Bearer {clerk_secret}"},
+                    timeout=self._settings.upstream_timeout_seconds,
+                )
+                if c_resp.status_code in (200, 204, 404):
+                    clerk_deleted = True
+            except httpx.HTTPError as exc:
+                emit_event(
+                    self._logger,
+                    logging.WARNING,
+                    "clerk_user_delete_failed",
+                    request_id=request_id,
+                    error_class=type(exc).__name__,
+                )
+
+        return AccountDeleteResponse(
+            deleted=True,
+            user_id=uid,
+            provider=session.user.auth_provider,
+            deleted_tables=deleted_tables,
+            clerk_deleted=clerk_deleted,
+        )
+
+    async def process_clerk_webhook_event(
+        self,
+        *,
+        event_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        seen_events: set[str],
+    ) -> ClerkWebhookResponse:
+        """Process Clerk user lifecycle events idempotently without auto-merging unverified identities."""
+        if event_id in seen_events:
+            return ClerkWebhookResponse(
+                received=True,
+                event_id=event_id,
+                event_type=event_type,
+                duplicate=True,
+                action_taken="ignored_duplicate_memory",
+            )
+
+        data = payload.get("data") or {}
+        clerk_user_id = str(data.get("id") or "").strip()
+        if not clerk_user_id:
+            return ClerkWebhookResponse(
+                received=True,
+                event_id=event_id,
+                event_type=event_type,
+                duplicate=False,
+                action_taken="ignored_missing_subject",
+            )
+
+        has_db_admin = bool((self._settings.supabase_url or "").strip() and self._settings.resolved_service_role_key())
+        if has_db_admin:
+            check = await self._admin_rest_request(
+                "GET",
+                "webhook_events",
+                params={"select": "event_id", "event_id": f"eq.{event_id}", "limit": "1"},
+            )
+            if check.status_code == 200 and (check.json() or []):
+                seen_events.add(event_id)
+                return ClerkWebhookResponse(
+                    received=True,
+                    event_id=event_id,
+                    event_type=event_type,
+                    duplicate=True,
+                    action_taken="ignored_duplicate_db",
+                )
+
+        action_taken = "recorded_event"
+        if event_type in ("user.created", "user.updated") and has_db_admin:
+            emails = data.get("email_addresses") or []
+            primary_email_id = data.get("primary_email_address_id")
+            verified_email: str | None = None
+            for item in emails:
+                if isinstance(item, dict) and item.get("id") == primary_email_id:
+                    ver = item.get("verification") or {}
+                    if ver.get("status") == "verified":
+                        verified_email = item.get("email_address")
+                    break
+            display_name = " ".join(
+                part for part in (data.get("first_name"), data.get("last_name")) if isinstance(part, str) and part.strip()
+            ).strip() or None
+            await self._admin_rest_request(
+                "POST",
+                "auth_identity_map",
+                json_body={
+                    "subject_id": clerk_user_id,
+                    "provider": "clerk",
+                    "verified_email": verified_email,
+                    "display_name": display_name,
+                },
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+            action_taken = "upserted_identity_map"
+        elif event_type == "user.deleted" and has_db_admin:
+            for table, col in (("saved_places", "user_id"), ("app_profiles", "user_id"), ("auth_identity_map", "subject_id")):
+                await self._admin_rest_request("DELETE", table, params={col: f"eq.{clerk_user_id}"})
+            action_taken = "deleted_clerk_user_records"
+
+        if has_db_admin:
+            await self._admin_rest_request(
+                "POST",
+                "webhook_events",
+                json_body={"event_id": event_id, "event_type": event_type, "subject_id": clerk_user_id},
+                prefer="resolution=ignore-duplicates,return=minimal",
+            )
+
+        seen_events.add(event_id)
+        if len(seen_events) > 2048:
+            seen_events.clear()
+
+        return ClerkWebhookResponse(
+            received=True,
+            event_id=event_id,
+            event_type=event_type,
+            duplicate=False,
+            action_taken=action_taken,
         )

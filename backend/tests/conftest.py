@@ -53,14 +53,33 @@ def make_open_meteo_payload(
     }
 
 
+def make_test_settings(**overrides: Any) -> Settings:
+    """Build deterministic test Settings without reading workspace .env files."""
+    defaults: dict[str, Any] = {
+        "app_env": "test",
+        "airwise_data_mode": "live",
+        "airwise_enable_cams_forecast": False,
+        "airwise_enable_open_meteo_weather": False,
+        "airwise_enable_live_cpcb": False,
+        "airwise_enable_openaq": False,
+        "airwise_enable_firms_fire": False,
+        "openai_chat_enabled": False,
+        "upstream_retry_base_delay_seconds": 0.0,
+    }
+    defaults.update(overrides)
+    return Settings(_env_file=None, **defaults)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_from_dotenv(monkeypatch: pytest.MonkeyPatch):
+    """Prevent workspace .env files from leaking into unit tests regardless of CWD."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+
+
 @pytest.fixture
 def demo_settings() -> Settings:
-    return Settings(
-        app_env="test",
+    return make_test_settings(
         airwise_data_mode="demo",
-        airwise_enable_cams_forecast=False,
-        openai_chat_enabled=False,
-        upstream_retry_base_delay_seconds=0.0,
     )
 
 

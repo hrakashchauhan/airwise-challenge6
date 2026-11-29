@@ -663,3 +663,360 @@ class AiUsageStatusResponse(BaseModel):
         formatted = _format_utc(dt)
         assert formatted is not None
         return formatted
+
+
+# ---------------------------------------------------------------------------
+# AIRWISE v7 Multi-Source, Geospatial Map, Saved Places & Webhook Schemas
+# ---------------------------------------------------------------------------
+
+MapProviderKind = Literal["cpcb_ogd", "openaq_v3", "open_meteo_cams", "open_meteo_weather", "nasa_firms"]
+GeoSourceKind = Literal[
+    "ground_observation",
+    "reported_official_aqi",
+    "model_forecast",
+    "weather_context",
+    "satellite_detection",
+    "spatial_context",
+]
+
+
+class MapTileConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["osm_standard", "carto_positron", "custom"]
+    tile_url: str
+    style_url: str | None = None
+    attribution: str
+    geocoder_provider: Literal["nominatim", "local_index"]
+    geocoder_attribution: str
+
+
+class MapLayerDescriptor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    layer_id: str
+    label: str
+    source_kind: GeoSourceKind
+    default_enabled: bool
+    available: bool
+    attribution: str
+    note: str | None = None
+
+
+class MapConfigResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    basemap: MapTileConfig
+    default_center: LocationInfo
+    default_zoom: int
+    layers: list[MapLayerDescriptor]
+
+
+class MapStationItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    station_id: str
+    name: str
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    provider: Literal["cpcb_ogd", "openaq_v3"]
+    agency: str
+    source_kind: Literal["ground_observation"] = "ground_observation"
+    country: str | None = None
+    city: str | None = None
+    state: str | None = None
+    is_monitor: bool = True
+    observed_at: datetime | None = None
+    freshness: str
+    reported_official_aqi: int | None = None
+    computed_cpcb_aqi: int | None = None
+    cpcb_category: str | None = None
+    aqi_methodology_note: str | None = None
+    dominant_pollutant: str | None = None
+    pollutants: list[PollutantValue] = Field(default_factory=list)
+    source_url: str
+
+    @field_serializer("observed_at")
+    def serialize_observed_at(self, dt: datetime | None) -> str | None:
+        return _format_utc(dt)
+
+
+class MapClusterItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cluster_id: str
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    station_count: int = Field(ge=1)
+    providers: list[str]
+    sample_names: list[str]
+
+
+class MapStationsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bbox: list[float]
+    zoom: int
+    clustered: bool
+    clusters: list[MapClusterItem]
+    stations: list[MapStationItem]
+    stale: bool
+    sources_queried: list[str]
+    limitations: list[str]
+
+
+class StationDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    station: MapStationItem
+    methodology: str
+    provenance_note: str
+    limitations: list[str]
+
+
+class StationSeriesPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    observed_at: datetime
+    value: float
+    unit: str
+    parameter: str
+    averaging_period: str
+    sensor_id: int | None = None
+
+    @field_serializer("observed_at")
+    def serialize_obs_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class StationObservationsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    station_id: str
+    provider: Literal["cpcb_ogd", "openaq_v3"]
+    source_kind: Literal["ground_observation"] = "ground_observation"
+    parameter: str
+    unit: str
+    averaging_period: str
+    points: list[StationSeriesPoint]
+    attribution: str
+    limitations: list[str]
+
+
+class WeatherContextSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    timestamp: datetime
+    temperature_2m_c: float | None = None
+    relative_humidity_2m_pct: float | None = None
+    precipitation_mm: float | None = None
+    wind_speed_10m_kmh: float | None = None
+    wind_direction_10m_deg: float | None = None
+
+    @field_serializer("timestamp")
+    def serialize_ts(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class WeatherContextResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location: LocationInfo
+    source_kind: Literal["weather_context"] = "weather_context"
+    provider: str
+    attribution: str
+    retrieved_at: datetime
+    freshness: str
+    stale: bool
+    current: WeatherContextSnapshot | None
+    hourly: list[WeatherContextSnapshot]
+    limitations: list[str]
+
+    @field_serializer("retrieved_at")
+    def serialize_retrieved_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class FireHotspotItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hotspot_id: str
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    acquired_at: datetime
+    satellite: str
+    instrument: str
+    confidence: str
+    frp_mw: float | None = None
+    daynight: str | None = None
+    source_kind: Literal["satellite_detection"] = "satellite_detection"
+    freshness: str
+
+    @field_serializer("acquired_at")
+    def serialize_acquired_at(self, dt: datetime) -> str:
+        formatted = _format_utc(dt)
+        assert formatted is not None
+        return formatted
+
+
+class FireHotspotsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bbox: list[float]
+    days: int
+    hotspots: list[FireHotspotItem]
+    source_kind: Literal["satellite_detection"] = "satellite_detection"
+    attribution: str
+    stale: bool
+    advisory_note: str
+    limitations: list[str]
+
+
+class BoundaryCoverageSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    country_code: str | None = None
+    admin_levels: list[str]
+    attribution: str
+    license: str
+    limitations: list[str]
+
+
+class MapContextResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bbox: list[float]
+    weather: WeatherContextResponse | None = None
+    fires: FireHotspotsResponse | None = None
+    boundaries: BoundaryCoverageSummary
+    limitations: list[str]
+
+
+class CoverageAreaResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location: LocationInfo
+    nearest_stations_count: int
+    providers_available: list[str]
+    has_official_cpcb: bool
+    has_openaq: bool
+    has_forecast_grid: bool
+    has_weather_context: bool
+    has_fire_hotspots: bool
+    boundary_metadata: BoundaryCoverageSummary
+    limitations: list[str]
+
+
+class PlaceSearchItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str
+    short_name: str
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    country_code: str | None = None
+    admin_area: str | None = None
+    provider: str
+    attribution: str
+    source_kind: Literal["spatial_context"] = "spatial_context"
+
+
+class PlaceSearchResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str
+    results: list[PlaceSearchItem]
+    attribution: str
+    limitations: list[str]
+
+
+class CurrentAirQualityResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location: LocationInfo
+    ground_observations: list[MapStationItem]
+    nearest_station: MapStationItem | None = None
+    computed_cpcb_aqi: int | None = None
+    cpcb_category: str | None = None
+    cpcb_eligibility_reason: str
+    model_forecast_context: AirSummary | None = None
+    weather_context: WeatherContextSnapshot | None = None
+    sources_used: list[str]
+    limitations: list[str]
+
+
+class SavedPlaceItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    user_id: str
+    label: str
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    admin_area: str | None = None
+    country_code: str | None = None
+    notes: str | None = None
+    created_at: datetime | None = None
+
+    @field_serializer("created_at")
+    def serialize_created_at(self, dt: datetime | None) -> str | None:
+        return _format_utc(dt)
+
+
+class SavedPlaceListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[SavedPlaceItem]
+    total: int
+
+
+class CreateSavedPlaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=80)
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    admin_area: str | None = Field(default=None, max_length=120)
+    country_code: str | None = Field(default=None, max_length=8)
+    notes: str | None = Field(default=None, max_length=240)
+
+    @field_validator("latitude")
+    @classmethod
+    def check_place_lat(cls, v: float) -> float:
+        res = _validate_finite(v, min_val=-90.0, max_val=90.0)
+        assert res is not None
+        return res
+
+    @field_validator("longitude")
+    @classmethod
+    def check_place_lon(cls, v: float) -> float:
+        res = _validate_finite(v, min_val=-180.0, max_val=180.0)
+        assert res is not None
+        return res
+
+
+class AccountDeleteResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deleted: bool
+    user_id: str
+    provider: str
+    deleted_tables: list[str]
+    clerk_deleted: bool
+
+
+class ClerkWebhookResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    received: bool
+    event_id: str
+    event_type: str
+    duplicate: bool
+    action_taken: str
+

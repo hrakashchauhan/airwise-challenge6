@@ -1,9 +1,9 @@
-"""Frozen OpenAPI v1.0.0 routes under /api/v1."""
+"""Public, forecast, multi-source geospatial, and evidence-assistant routes under /api/v1."""
 from __future__ import annotations
 
 import math
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 
 from app.errors import APIError
 from app.middleware import extract_client_ip
@@ -11,11 +11,22 @@ from app.schemas.api import (
     AirSummary,
     AssistantRequest,
     AssistantResponse,
+    CoverageAreaResponse,
+    CurrentAirQualityResponse,
+    FireHotspotsResponse,
     ForecastResponse,
     HealthResponse,
+    MapConfigResponse,
+    MapContextResponse,
+    MapStationsResponse,
+    PlaceSearchResponse,
     PlanRequest,
     PlanResponse,
+    PollutantName,
     SourceStatusResponse,
+    StationDetailResponse,
+    StationObservationsResponse,
+    WeatherContextResponse,
 )
 from app.security.auth import AuthenticatedSession, optional_authenticated_session
 from app.services.recommendation_engine import build_daily_plan
@@ -89,7 +100,176 @@ async def post_assistant_message(
     )
 
 
+@router.post("/assistant/explain", response_model=AssistantResponse, operation_id="postAssistantExplain")
+async def post_assistant_explain(
+    request: Request,
+    payload: AssistantRequest,
+    session: AuthenticatedSession | None = Depends(optional_authenticated_session),
+) -> AssistantResponse:
+    """AIRWISE v7 evidence explainer endpoint backed by strict schema & numeric claim checks."""
+    return await post_assistant_message(request, payload, session)
+
+
 @router.get("/source-status", response_model=SourceStatusResponse, operation_id="getSourceStatus")
 async def get_source_status(request: Request) -> SourceStatusResponse:
     air_service = request.app.state.air_service
     return air_service.get_source_status()
+
+
+# ---------------------------------------------------------------------------
+# AIRWISE v7 Multi-Source Air Quality & Geospatial Map Routes
+# ---------------------------------------------------------------------------
+
+
+@router.get("/map/config", response_model=MapConfigResponse, operation_id="getMapConfig")
+async def get_map_config(request: Request) -> MapConfigResponse:
+    return request.app.state.geospatial_service.get_map_config()
+
+
+@router.get("/map/stations", response_model=MapStationsResponse, operation_id="getMapStations")
+async def get_map_stations(
+    request: Request,
+    bbox: str = Query(..., description="WGS84 bbox: minLon,minLat,maxLon,maxLat"),
+    zoom: int = Query(default=10, ge=1, le=20),
+    provider: str | None = Query(default=None),
+    pollutant: PollutantName | None = Query(default=None),
+    limit: int = Query(default=150, ge=1, le=300),
+) -> MapStationsResponse:
+    return await request.app.state.geospatial_service.get_map_stations(
+        bbox_str=bbox,
+        zoom=zoom,
+        provider=provider,
+        pollutant=pollutant,
+        limit=limit,
+    )
+
+
+@router.get("/map/context", response_model=MapContextResponse, operation_id="getMapContext")
+async def get_map_context(
+    request: Request,
+    bbox: str = Query(..., description="WGS84 bbox: minLon,minLat,maxLon,maxLat"),
+    include_weather: bool = Query(default=True),
+    include_fires: bool = Query(default=False),
+    days: int = Query(default=1, ge=1, le=5),
+) -> MapContextResponse:
+    return await request.app.state.geospatial_service.get_map_context(
+        bbox_str=bbox,
+        include_weather=include_weather,
+        include_fires=include_fires,
+        days=days,
+    )
+
+
+@router.get("/air-quality/current", response_model=CurrentAirQualityResponse, operation_id="getCurrentAirQuality")
+async def get_current_air_quality(
+    request: Request,
+    latitude: float = Query(..., ge=-90.0, le=90.0),
+    longitude: float = Query(..., ge=-180.0, le=180.0),
+    radius_km: float = Query(default=50.0, ge=1.0, le=150.0),
+) -> CurrentAirQualityResponse:
+    lat, lon = _validate_coordinates(latitude, longitude)
+    request_id = getattr(request.state, "request_id", None)
+    return await request.app.state.air_service.get_current_air_quality(
+        lat,
+        lon,
+        radius_km=radius_km,
+        request_id=request_id,
+    )
+
+
+@router.get("/stations/{station_id}", response_model=StationDetailResponse, operation_id="getStationDetail")
+async def get_station_detail(
+    request: Request,
+    station_id: str = Path(..., min_length=3, max_length=160),
+) -> StationDetailResponse:
+    return await request.app.state.geospatial_service.get_station_detail(station_id)
+
+
+@router.get(
+    "/stations/{station_id}/observations",
+    response_model=StationObservationsResponse,
+    operation_id="getStationObservations",
+)
+async def get_station_observations(
+    request: Request,
+    station_id: str = Path(..., min_length=3, max_length=160),
+    parameter: PollutantName = Query(default="pm2_5"),
+    mode: str = Query(default="hours"),
+    limit: int = Query(default=72, ge=1, le=200),
+) -> StationObservationsResponse:
+    return await request.app.state.geospatial_service.get_station_observations(
+        station_id,
+        parameter=parameter,
+        mode=mode,
+        limit=limit,
+    )
+
+
+@router.get("/forecasts/air-quality", response_model=ForecastResponse, operation_id="getForecastsAirQuality")
+async def get_forecasts_air_quality(
+    request: Request,
+    latitude: float = Query(..., ge=-90.0, le=90.0),
+    longitude: float = Query(..., ge=-180.0, le=180.0),
+    hours: int = Query(default=24, ge=3, le=72),
+) -> ForecastResponse:
+    lat, lon = _validate_coordinates(latitude, longitude)
+    request_id = getattr(request.state, "request_id", None)
+    return await request.app.state.air_service.get_air_forecast(lat, lon, hours=hours, request_id=request_id)
+
+
+@router.get("/context/weather", response_model=WeatherContextResponse, operation_id="getWeatherContext")
+async def get_weather_context(
+    request: Request,
+    latitude: float = Query(..., ge=-90.0, le=90.0),
+    longitude: float = Query(..., ge=-180.0, le=180.0),
+    forecast_days: int = Query(default=2, ge=1, le=5),
+) -> WeatherContextResponse:
+    lat, lon = _validate_coordinates(latitude, longitude)
+    return await request.app.state.geospatial_service.get_weather_context(
+        latitude=lat,
+        longitude=lon,
+        forecast_days=forecast_days,
+    )
+
+
+@router.get("/context/fires", response_model=FireHotspotsResponse, operation_id="getFireHotspots")
+async def get_fire_hotspots(
+    request: Request,
+    bbox: str = Query(..., description="WGS84 bbox: minLon,minLat,maxLon,maxLat"),
+    days: int = Query(default=1, ge=1, le=5),
+    limit: int = Query(default=250, ge=1, le=500),
+) -> FireHotspotsResponse:
+    return await request.app.state.geospatial_service.get_fire_hotspots(
+        bbox_str=bbox,
+        days=days,
+        limit=limit,
+    )
+
+
+@router.get("/coverage", response_model=CoverageAreaResponse, operation_id="getAreaCoverage")
+async def get_area_coverage(
+    request: Request,
+    latitude: float = Query(..., ge=-90.0, le=90.0),
+    longitude: float = Query(..., ge=-180.0, le=180.0),
+) -> CoverageAreaResponse:
+    lat, lon = _validate_coordinates(latitude, longitude)
+    return await request.app.state.geospatial_service.get_coverage(latitude=lat, longitude=lon)
+
+
+@router.get("/places/search", response_model=PlaceSearchResponse, operation_id="searchPlaces")
+async def search_places(
+    request: Request,
+    q: str = Query(..., min_length=2, max_length=120),
+    limit: int = Query(default=5, ge=1, le=8),
+) -> PlaceSearchResponse:
+    return await request.app.state.geospatial_service.search_places(query=q, limit=limit)
+
+
+@router.get("/places/reverse", response_model=PlaceSearchResponse, operation_id="reversePlace")
+async def reverse_place(
+    request: Request,
+    latitude: float = Query(..., ge=-90.0, le=90.0),
+    longitude: float = Query(..., ge=-180.0, le=180.0),
+) -> PlaceSearchResponse:
+    lat, lon = _validate_coordinates(latitude, longitude)
+    return await request.app.state.geospatial_service.reverse_place(latitude=lat, longitude=lon)

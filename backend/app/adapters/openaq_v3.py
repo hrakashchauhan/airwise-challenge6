@@ -1,0 +1,436 @@
+"""OpenAQ v3 separate global ground-observation adapter."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+import httpx
+
+from app.adapters.base import (
+    AdapterHealth,
+    BoundedTTLCache,
+    GlobalRateBudget,
+    ProviderCircuitBreaker,
+    evaluate_freshness,
+)
+from app.adapters.open_meteo_cams import UpstreamAdapterError
+from app.logging_utils import emit_event
+
+logger = logging.getLogger("airwise.adapters.openaq_v3")
+OPENAQ_V3_BASE = "https://api.openaq.org/v3"
+
+_PARAM_NORMALIZE: dict[str, str] = {
+    "pm25": "pm2_5",
+    "pm2.5": "pm2_5",
+    "pm10": "pm10",
+    "no2": "no2",
+    "o3": "o3",
+    "so2": "so2",
+    "co": "co",
+    "nh3": "nh3",
+}
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, dict):
+        value = value.get("utc") or value.get("local")
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class OpenAQSensorReading:
+    sensor_id: int
+    parameter: str
+    value: float | None
+    unit: str
+    averaging_period: str
+    observed_at: datetime | None
+
+
+@dataclass(frozen=True)
+class OpenAQLocationRecord:
+    station_id: str
+    openaq_location_id: int
+    station_name: str
+    locality: str | None
+    country: str | None
+    latitude: float
+    longitude: float
+    provider_name: str
+    owner_name: str | None
+    is_monitor: bool
+    is_mobile: bool
+    source_kind: str
+    source_url: str
+    observed_at: datetime | None
+    freshness: str
+    sensors: dict[str, OpenAQSensorReading] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OpenAQSeriesPoint:
+    observed_at: datetime
+    value: float
+    unit: str
+    parameter: str
+    averaging_period: str
+    sensor_id: int
+
+
+class OpenAQv3Adapter:
+    """Client for OpenAQ API v3 preserving station, sensor, unit, and upstream attribution."""
+
+    provider_name = "openaq_v3"
+
+    def __init__(
+        self,
+        *,
+        enabled: bool,
+        api_key: str | None,
+        timeout_seconds: float = 10.0,
+        max_retries: int = 1,
+        retry_base_delay_seconds: float = 0.25,
+        fresh_ttl_seconds: int = 600,
+        stale_ttl_seconds: int = 7200,
+        http_transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._enabled = enabled
+        self._api_key = (api_key or "").strip() or None
+        self._timeout_seconds = timeout_seconds
+        self._max_retries = max_retries
+        self._retry_base_delay_seconds = retry_base_delay_seconds
+        self._http_transport = http_transport
+        self._cache: BoundedTTLCache[Any] = BoundedTTLCache(
+            max_entries=256,
+            fresh_ttl_seconds=fresh_ttl_seconds,
+            stale_ttl_seconds=stale_ttl_seconds,
+        )
+        self._breaker = ProviderCircuitBreaker(failure_threshold=3, cooldown_seconds=60.0)
+        # OpenAQ public API key tier defaults around 60 requests / minute.
+        self._budget = GlobalRateBudget(max_calls=55, window_seconds=60.0)
+        self._last_success_at: datetime | None = None
+        self._last_note: str = self._initial_note()
+
+    def _initial_note(self) -> str:
+        if not self._enabled:
+            return "OpenAQ v3 adapter disabled by configuration."
+        if not self._api_key:
+            return "OPENAQ_API_KEY not configured."
+        return "Configured; awaiting verified OpenAQ v3 request."
+
+    def is_configured(self) -> bool:
+        return self._enabled and bool(self._api_key)
+
+    def health(self) -> AdapterHealth:
+        if not self._enabled or not self._api_key:
+            return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
+        if self._breaker.is_open():
+            return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
+        return AdapterHealth(
+            provider=self.provider_name,
+            status="available" if self._last_success_at else "unavailable",
+            last_success_at=self._last_success_at,
+            note=self._last_note,
+        )
+
+    async def _request_json(self, path: str, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self.is_configured():
+            raise UpstreamAdapterError("OPENAQ_NOT_CONFIGURED", self._initial_note())
+        if self._breaker.is_open():
+            raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "OpenAQ v3 circuit breaker open.")
+        await self._budget.acquire_or_raise(self.provider_name)
+        assert self._api_key
+
+        url = f"{OPENAQ_V3_BASE}{path}"
+        headers = {"X-API-Key": self._api_key, "Accept": "application/json"}
+        client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(self._timeout_seconds)}
+        if self._http_transport is not None:
+            client_kwargs["transport"] = self._http_transport
+
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            for attempt in range(self._max_retries + 1):
+                try:
+                    response = await client.get(url, headers=headers, params=params)
+                except httpx.TimeoutException as exc:
+                    if attempt < self._max_retries:
+                        await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
+                        continue
+                    self._breaker.record_failure()
+                    self._last_note = "OpenAQ v3 request timed out."
+                    raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
+                except httpx.HTTPError as exc:
+                    self._breaker.record_failure()
+                    self._last_note = "OpenAQ v3 network request failed."
+                    raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
+
+                if response.status_code in (401, 403):
+                    self._breaker.record_failure()
+                    self._last_note = "OpenAQ v3 rejected API key."
+                    raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
+                if response.status_code == 404:
+                    raise UpstreamAdapterError("UPSTREAM_NOT_FOUND", f"OpenAQ v3 resource not found: {path}")
+                if response.status_code == 429 or response.status_code >= 500:
+                    if attempt < self._max_retries:
+                        retry_after = response.headers.get("Retry-After")
+                        delay = self._retry_base_delay_seconds * (2**attempt)
+                        if retry_after and retry_after.isdigit():
+                            delay = min(float(retry_after), 2.0)
+                        await asyncio.sleep(delay)
+                        continue
+                    self._breaker.record_failure()
+                    self._last_note = f"OpenAQ v3 returned HTTP {response.status_code}."
+                    raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
+                if response.status_code >= 400:
+                    self._last_note = f"OpenAQ v3 rejected query with HTTP {response.status_code}."
+                    raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", self._last_note)
+
+                try:
+                    payload = response.json()
+                except ValueError as exc:
+                    self._breaker.record_failure()
+                    raise UpstreamAdapterError("UPSTREAM_INVALID_JSON", "OpenAQ v3 returned invalid JSON.") from exc
+
+                if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+                    self._breaker.record_failure()
+                    raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "OpenAQ v3 payload missing 'results' list.")
+
+                self._breaker.record_success()
+                self._last_success_at = datetime.now(timezone.utc)
+                return payload
+
+        raise UpstreamAdapterError("UPSTREAM_ERROR", "OpenAQ v3 request failed.")
+
+    async def fetch_locations_in_bbox(
+        self,
+        *,
+        bbox: tuple[float, float, float, float],
+        limit: int = 100,
+    ) -> tuple[list[OpenAQLocationRecord], bool]:
+        min_lon, min_lat, max_lon, max_lat = bbox
+        cache_key = f"openaq:bbox:{round(min_lon,2)}:{round(min_lat,2)}:{round(max_lon,2)}:{round(max_lat,2)}:{limit}"
+        fresh = await self._cache.get(cache_key, allow_stale=False)
+        if fresh is not None:
+            return fresh.value, False
+        try:
+            payload = await self._request_json(
+                "/locations",
+                params={
+                    "bbox": f"{min_lon},{min_lat},{max_lon},{max_lat}",
+                    "limit": min(max(1, limit), 200),
+                },
+            )
+            records = [r for r in (self._parse_location(item) for item in payload["results"]) if r is not None]
+            await self._cache.set(cache_key, records)
+            self._last_note = f"Fetched {len(records)} OpenAQ v3 locations inside bbox."
+            return records, False
+        except UpstreamAdapterError:
+            stale = await self._cache.get(cache_key, allow_stale=True)
+            if stale is not None:
+                return stale.value, True
+            raise
+
+    async def fetch_locations_near(
+        self,
+        *,
+        latitude: float,
+        longitude: float,
+        radius_m: int = 25000,
+        limit: int = 15,
+    ) -> tuple[list[OpenAQLocationRecord], bool]:
+        cache_key = f"openaq:near:{round(latitude,2)}:{round(longitude,2)}:{radius_m}:{limit}"
+        fresh = await self._cache.get(cache_key, allow_stale=False)
+        if fresh is not None:
+            return fresh.value, False
+        try:
+            payload = await self._request_json(
+                "/locations",
+                params={
+                    "coordinates": f"{round(latitude, 4)},{round(longitude, 4)}",
+                    "radius": min(max(1000, radius_m), 25000),
+                    "limit": min(max(1, limit), 100),
+                },
+            )
+            records = [r for r in (self._parse_location(item) for item in payload["results"]) if r is not None]
+            await self._cache.set(cache_key, records)
+            self._last_note = f"Fetched {len(records)} nearby OpenAQ v3 stations."
+            return records, False
+        except UpstreamAdapterError:
+            stale = await self._cache.get(cache_key, allow_stale=True)
+            if stale is not None:
+                return stale.value, True
+            raise
+
+    async def fetch_location_detail(self, location_id: int) -> OpenAQLocationRecord:
+        cache_key = f"openaq:loc:{location_id}"
+        fresh = await self._cache.get(cache_key, allow_stale=False)
+        if fresh is not None:
+            return fresh.value
+
+        loc_payload = await self._request_json(f"/locations/{location_id}")
+        results = loc_payload.get("results") or []
+        if not results:
+            raise UpstreamAdapterError("UPSTREAM_NOT_FOUND", f"OpenAQ location {location_id} not found.")
+        base_loc = self._parse_location(results[0])
+        if base_loc is None:
+            raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", f"OpenAQ location {location_id} missing valid coordinates.")
+
+        try:
+            latest_payload = await self._request_json(f"/locations/{location_id}/latest")
+            latest_rows = latest_payload.get("results") or []
+        except UpstreamAdapterError:
+            latest_rows = []
+
+        sensors_by_id = {s.sensor_id: s for s in base_loc.sensors.values()}
+        updated_sensors = dict(base_loc.sensors)
+        latest_obs = base_loc.observed_at
+
+        for item in latest_rows:
+            if not isinstance(item, dict):
+                continue
+            sid = item.get("sensorsId")
+            val = item.get("value")
+            if not isinstance(sid, int) or sid not in sensors_by_id:
+                continue
+            if not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0:
+                continue
+            obs = _parse_utc(item.get("datetime"))
+            existing = sensors_by_id[sid]
+            updated_sensors[existing.parameter] = OpenAQSensorReading(
+                sensor_id=sid,
+                parameter=existing.parameter,
+                value=round(float(val), 2),
+                unit=existing.unit,
+                averaging_period="latest_reported",
+                observed_at=obs,
+            )
+            if obs is not None and (latest_obs is None or obs > latest_obs):
+                latest_obs = obs
+
+        enriched = OpenAQLocationRecord(
+            station_id=base_loc.station_id,
+            openaq_location_id=base_loc.openaq_location_id,
+            station_name=base_loc.station_name,
+            locality=base_loc.locality,
+            country=base_loc.country,
+            latitude=base_loc.latitude,
+            longitude=base_loc.longitude,
+            provider_name=base_loc.provider_name,
+            owner_name=base_loc.owner_name,
+            is_monitor=base_loc.is_monitor,
+            is_mobile=base_loc.is_mobile,
+            source_kind=base_loc.source_kind,
+            source_url=base_loc.source_url,
+            observed_at=latest_obs,
+            freshness=evaluate_freshness(latest_obs, fresh_max_minutes=120, stale_max_minutes=720),
+            sensors=updated_sensors,
+        )
+        await self._cache.set(cache_key, enriched)
+        return enriched
+
+    async def fetch_sensor_observations(
+        self,
+        sensor_id: int,
+        *,
+        parameter: str,
+        unit: str = "µg/m³",
+        mode: Literal["hours", "measurements"] = "hours",
+        limit: int = 72,
+    ) -> list[OpenAQSeriesPoint]:
+        endpoint = f"/sensors/{sensor_id}/hours" if mode == "hours" else f"/sensors/{sensor_id}/measurements"
+        payload = await self._request_json(endpoint, params={"limit": min(max(1, limit), 200)})
+        points: list[OpenAQSeriesPoint] = []
+        for item in payload.get("results", []):
+            if not isinstance(item, dict):
+                continue
+            val = item.get("value")
+            if not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0:
+                continue
+            period = item.get("period") or {}
+            obs = _parse_utc(period.get("datetimeTo") or period.get("datetimeFrom") or item.get("datetime"))
+            if obs is None:
+                continue
+            param_obj = item.get("parameter") or {}
+            p_name = _PARAM_NORMALIZE.get(str(param_obj.get("name", parameter)).lower(), parameter)
+            p_unit = str(param_obj.get("units") or unit)
+            avg_label = "1h" if mode == "hours" else "raw_sample"
+            points.append(
+                OpenAQSeriesPoint(
+                    observed_at=obs,
+                    value=round(float(val), 2),
+                    unit=p_unit,
+                    parameter=p_name,
+                    averaging_period=avg_label,
+                    sensor_id=sensor_id,
+                )
+            )
+        points.sort(key=lambda pt: pt.observed_at)
+        emit_event(logger, logging.INFO, "source_fetch_succeeded", dependency=self.provider_name, status_code=200)
+        return points
+
+    @staticmethod
+    def _parse_location(item: Any) -> OpenAQLocationRecord | None:
+        if not isinstance(item, dict):
+            return None
+        loc_id = item.get("id")
+        coords = item.get("coordinates") or {}
+        lat = coords.get("latitude")
+        lon = coords.get("longitude")
+        if not isinstance(loc_id, int) or not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+            return None
+        if not (-90.0 <= float(lat) <= 90.0 and -180.0 <= float(lon) <= 180.0):
+            return None
+
+        provider_obj = item.get("provider") or {}
+        owner_obj = item.get("owner") or {}
+        country_obj = item.get("country") or {}
+        obs_dt = _parse_utc(item.get("datetimeLast"))
+
+        sensors: dict[str, OpenAQSensorReading] = {}
+        for s in item.get("sensors") or []:
+            if not isinstance(s, dict):
+                continue
+            sid = s.get("id")
+            p_obj = s.get("parameter") or {}
+            raw_name = str(p_obj.get("name") or "").strip().lower()
+            canon = _PARAM_NORMALIZE.get(raw_name)
+            if not isinstance(sid, int) or canon is None:
+                continue
+            sensors[canon] = OpenAQSensorReading(
+                sensor_id=sid,
+                parameter=canon,
+                value=None,
+                unit=str(p_obj.get("units") or "µg/m³"),
+                averaging_period="1h",
+                observed_at=obs_dt,
+            )
+
+        return OpenAQLocationRecord(
+            station_id=f"openaq:{loc_id}",
+            openaq_location_id=loc_id,
+            station_name=str(item.get("name") or f"OpenAQ Station {loc_id}").strip(),
+            locality=str(item.get("locality") or "").strip() or None,
+            country=str(country_obj.get("code") or country_obj.get("name") or "").strip() or None,
+            latitude=round(float(lat), 5),
+            longitude=round(float(lon), 5),
+            provider_name=str(provider_obj.get("name") or "OpenAQ Contributor").strip(),
+            owner_name=str(owner_obj.get("name") or "").strip() or None,
+            is_monitor=bool(item.get("isMonitor", True)),
+            is_mobile=bool(item.get("isMobile", False)),
+            source_kind="ground_observation",
+            source_url=f"https://explore.openaq.org/locations/{loc_id}",
+            observed_at=obs_dt,
+            freshness=evaluate_freshness(obs_ts := obs_dt, fresh_max_minutes=120, stale_max_minutes=720),
+            sensors=sensors,
+        )

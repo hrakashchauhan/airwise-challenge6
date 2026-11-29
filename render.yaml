@@ -12,11 +12,41 @@ services:
       - key: APP_ENV
         value: production
       - key: AIRWISE_DATA_MODE
-        value: auto
+        value: live
       - key: AIRWISE_ENABLE_CAMS_FORECAST
         value: "true"
-      - key: AIRWISE_DEMO_FALLBACK_ON_ERROR
+      - key: AIRWISE_ENABLE_OPEN_METEO_WEATHER
         value: "true"
+      - key: AIRWISE_OPEN_METEO_NON_COMMERCIAL_CONFIRMED
+        value: "true"
+      - key: AIRWISE_DEMO_FALLBACK_ON_ERROR
+        value: "false"
+      - key: AIRWISE_ENABLE_LIVE_CPCB
+        sync: false
+      - key: AIRWISE_ENABLE_OPENAQ
+        sync: false
+      - key: AIRWISE_ENABLE_FIRMS_FIRE
+        sync: false
+      - key: DATA_GOV_IN_API_KEY
+        sync: false
+      - key: DATA_GOV_IN_RESOURCE_ID
+        sync: false
+      - key: OPENAQ_API_KEY
+        sync: false
+      - key: NASA_FIRMS_MAP_KEY
+        sync: false
+      - key: CLERK_ISSUER_URL
+        sync: false
+      - key: CLERK_JWKS_URL
+        sync: false
+      - key: CLERK_AUTHORIZED_PARTIES
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false
+      - key: CLERK_WEBHOOK_SIGNING_SECRET
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
       - key: TRUST_PROXY_HEADERS
         value: "true"
       - key: MAX_CHAT_REQUESTS_PER_USER_PER_DAY
