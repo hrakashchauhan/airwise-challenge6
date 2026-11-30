@@ -102,7 +102,10 @@ class GeospatialService:
                 label="Atmospheric Model Forecast Grid (CAMS)",
                 source_kind="model_forecast",
                 default_enabled=False,
-                available=self._settings.airwise_enable_cams_forecast,
+                available=(
+                    self._settings.airwise_enable_cams_forecast
+                    and self._settings.airwise_open_meteo_non_commercial_confirmed
+                ),
                 attribution="Open-Meteo Air Quality API / Copernicus CAMS Global (non-commercial)",
                 note="Coarse ~45 km modelled surface estimates; never direct ground measurements.",
             ),
@@ -121,8 +124,11 @@ class GeospatialService:
                 source_kind="satellite_detection",
                 default_enabled=False,
                 available=self._firms.is_configured(),
-                attribution="NASA FIRMS NRT VIIRS detections",
-                note="Thermal anomalies only; does not confirm local air pollution causality.",
+                attribution=f"NASA FIRMS {getattr(self._firms, 'source', 'VIIRS_SNPP_NRT')} detections",
+                note=(
+                    f"{getattr(self._firms, 'source', 'VIIRS_SNPP_NRT')} satellite thermal detections only; "
+                    "does not confirm local air pollution causality."
+                ),
             ),
             MapLayerDescriptor(
                 layer_id="admin_boundaries",
@@ -163,7 +169,10 @@ class GeospatialService:
             if self._cpcb.is_configured():
                 try:
                     cpcb_rows, stale = await self._cpcb.fetch_stations(bbox=bbox, limit=min(limit, 300))
-                    stations.extend(cpcb_record_to_map_station(r) for r in cpcb_rows)
+                    located_rows = [row for row in cpcb_rows if row.latitude is not None and row.longitude is not None]
+                    stations.extend(cpcb_record_to_map_station(row) for row in located_rows)
+                    if len(located_rows) < len(cpcb_rows):
+                        limitations.append("CPCB station records without verified coordinates were omitted from the map.")
                     sources_queried.append("cpcb_ogd")
                     any_stale = any_stale or stale
                     if self._cpcb.last_fetch_was_truncated:
@@ -182,6 +191,10 @@ class GeospatialService:
                     stations.extend(openaq_record_to_map_station(r) for r in oaq_rows)
                     sources_queried.append("openaq_v3")
                     any_stale = any_stale or stale
+                    if getattr(self._openaq, "last_bbox_fetch_truncated", False):
+                        limitations.append(
+                            "OpenAQ bbox results reached the configured page cap; station coverage may be incomplete."
+                        )
                 except UpstreamAdapterError as exc:
                     limitations.append(f"OpenAQ v3 bbox query error: {exc.message}")
             else:
@@ -347,7 +360,11 @@ class GeospatialService:
 
     async def get_weather_context(self, *, latitude: float, longitude: float, forecast_days: int = 2) -> WeatherContextResponse:
         try:
-            dataset, stale = await self._weather.fetch_weather(latitude=latitude, longitude=longitude, forecast_days=forecast_days)
+            dataset, stale = await self._weather.fetch_weather(
+                latitude=round(latitude, 2),
+                longitude=round(longitude, 2),
+                forecast_days=forecast_days,
+            )
         except UpstreamAdapterError as exc:
             raise APIError(503, exc.code, exc.message) from exc
 
@@ -380,6 +397,11 @@ class GeospatialService:
         except UpstreamAdapterError as exc:
             raise APIError(503, exc.code, exc.message) from exc
 
+        selected_source = getattr(self._firms, "source", "VIIRS_SNPP_NRT")
+        limitations = ["Cloud cover and satellite overpass gaps can omit active fires."]
+        if getattr(self._firms, "last_fetch_was_truncated", False):
+            limitations.append("NASA FIRMS results reached the configured row cap; additional detections may be omitted.")
+
         return FireHotspotsResponse(
             bbox=[bbox[0], bbox[1], bbox[2], bbox[3]],
             days=days,
@@ -398,10 +420,10 @@ class GeospatialService:
                 )
                 for h in rows
             ],
-            attribution="NASA FIRMS VIIRS NRT",
+            attribution=f"NASA FIRMS {selected_source}",
             stale=stale,
             advisory_note="Thermal hotspot detections from orbital imagery only; do not infer direct local pollution causality.",
-            limitations=["Cloud cover and satellite overpass gaps can omit active fires."],
+            limitations=limitations,
         )
 
     async def get_map_context(
@@ -477,6 +499,8 @@ class GeospatialService:
                     has_openaq = True
                     nearest_count += len(hits_oaq)
                     providers.append("openaq_v3")
+                if getattr(self._openaq, "last_near_fetch_truncated", False):
+                    limitations.append("OpenAQ coverage results reached the configured page cap; station count may be incomplete.")
             except UpstreamAdapterError as exc:
                 limitations.append(f"OpenAQ coverage lookup failed: {exc.message}")
 

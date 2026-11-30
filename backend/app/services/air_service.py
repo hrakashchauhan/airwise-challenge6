@@ -33,6 +33,9 @@ from app.services.india_aqi import PollutantAggregateInput, calculate_cpcb_aqi
 
 
 def cpcb_record_to_map_station(rec: CpcbStationRecord) -> MapStationItem:
+    if rec.latitude is None or rec.longitude is None:
+        raise ValueError("CPCB station without verified coordinates cannot be mapped.")
+
     pollutants: list[PollutantValue] = []
     agg_inputs: list[PollutantAggregateInput] = []
     for reading in rec.readings.values():
@@ -70,8 +73,8 @@ def cpcb_record_to_map_station(rec: CpcbStationRecord) -> MapStationItem:
     return MapStationItem(
         station_id=rec.station_id,
         name=rec.station_name,
-        latitude=rec.latitude if rec.latitude is not None else 0.0,
-        longitude=rec.longitude if rec.longitude is not None else 0.0,
+        latitude=rec.latitude,
+        longitude=rec.longitude,
         provider="cpcb_ogd",
         agency=rec.agency,
         source_kind="ground_observation",
@@ -199,6 +202,11 @@ class AirService:
             return False
         return self._settings.airwise_enable_cams_forecast and self._settings.airwise_open_meteo_non_commercial_confirmed
 
+    @staticmethod
+    def _coarse_provider_coordinates(latitude: float, longitude: float) -> tuple[float, float]:
+        """Limit external point lookups to a coarse area (~1 km), retaining the original point locally."""
+        return round(latitude, 2), round(longitude, 2)
+
     async def _resolve_cams_dataset(
         self,
         latitude: float,
@@ -222,7 +230,12 @@ class AirService:
             return fresh.value, False, None
 
         try:
-            dataset = await self._cams_adapter.fetch_dataset(latitude, longitude, request_id=request_id)
+            provider_latitude, provider_longitude = self._coarse_provider_coordinates(latitude, longitude)
+            dataset = await self._cams_adapter.fetch_dataset(
+                provider_latitude,
+                provider_longitude,
+                request_id=request_id,
+            )
             await self._cache.set(key, dataset)
             self._cams_health = AdapterHealth(
                 provider="open_meteo_cams",
@@ -324,9 +337,10 @@ class AirService:
     ) -> tuple[list[MapStationItem], str | None, list[str]]:
         """Fetch actual latest OpenAQ readings for only the closest few monitors."""
         try:
+            provider_latitude, provider_longitude = self._coarse_provider_coordinates(latitude, longitude)
             openaq_hits, stale = await self._openaq_adapter.fetch_locations_near(
-                latitude=latitude,
-                longitude=longitude,
+                latitude=provider_latitude,
+                longitude=provider_longitude,
                 radius_m=min(int(radius_km * 1000), 25000),
                 limit=8,
             )
@@ -338,6 +352,10 @@ class AirService:
             if len(openaq_hits) > len(nearest_locations):
                 limitations.append(
                     f"Showing latest OpenAQ values for the nearest {len(nearest_locations)} of {len(openaq_hits)} nearby locations."
+                )
+            if getattr(self._openaq_adapter, "last_near_fetch_truncated", False):
+                limitations.append(
+                    "OpenAQ nearby-location results reached the configured page cap; station coverage may be incomplete."
                 )
 
             details = await asyncio.gather(
@@ -614,7 +632,12 @@ class AirService:
         weather_snap: WeatherContextSnapshot | None = None
         if self._weather_adapter.is_configured():
             try:
-                w_data, _ = await self._weather_adapter.fetch_weather(latitude=latitude, longitude=longitude, forecast_days=1)
+                provider_latitude, provider_longitude = self._coarse_provider_coordinates(latitude, longitude)
+                w_data, _ = await self._weather_adapter.fetch_weather(
+                    latitude=provider_latitude,
+                    longitude=provider_longitude,
+                    forecast_days=1,
+                )
                 if w_data.current is not None:
                     weather_snap = WeatherContextSnapshot(
                         timestamp=w_data.current.timestamp,
