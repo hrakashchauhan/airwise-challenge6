@@ -2,8 +2,17 @@
 
 AIRWISE helps residents, students/commuters, outdoor workers, caregivers, household cooks, and older adults translate source-attributed ambient air-quality context into practical daily actions. It keeps station observations, model forecasts, stale cache responses, and unavailable states distinct.
 
+## About
+
+AIRWISE is an India-first air-quality decision assistant. It combines clearly attributed environmental observations and model context with practical daily guidance, while showing freshness, source limitations, and unavailable states instead of substituting demo readings.
+
+- **Live application:** [airwise-web.onrender.com](https://airwise-web.onrender.com)
+- **API base URL:** [airwise-api-ixcr.onrender.com/api/v1](https://airwise-api-ixcr.onrender.com/api/v1)
+- **API health:** [airwise-api-ixcr.onrender.com/api/v1/health](https://airwise-api-ixcr.onrender.com/api/v1/health)
+- **Source repository:** [github.com/hrakashchauhan/airwise-challenge6](https://github.com/hrakashchauhan/airwise-challenge6)
+
 ## Architecture
-- **GitHub:** Central private source repository & CI (`main` branch).
+- **GitHub:** [Central source repository and CI](https://github.com/hrakashchauhan/airwise-challenge6) (`main` branch).
 - **Render (Frontend & Backend):** Single Blueprint (`render.yaml`) hosting both `airwise-api` (Python FastAPI) and `airwise-web` (React/Vite static site).
 - **Supabase (`xvwmvolauhtfslylvfmc`):** Authentication (PKCE), PostgreSQL, and RLS-protected persistent user history (`supabase/migrations/20261129000001_identity_history_schema.sql`).
 - **Environmental sources:** CAMS model forecasts, CPCB/data.gov.in, and OpenAQ are separate adapters. NASA FIRMS is contextual satellite information only. None is relabelled as another source or as official CPCB AQI.
