@@ -3,6 +3,7 @@ services:
     name: airwise-api
     runtime: python
     plan: free
+    autoDeployTrigger: checksPass
     buildCommand: pip install -r backend/requirements.txt
     startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1
     healthCheckPath: /api/v1/health
@@ -82,6 +83,7 @@ services:
     name: airwise-web
     runtime: static
     rootDir: frontend
+    autoDeployTrigger: checksPass
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
     routes:

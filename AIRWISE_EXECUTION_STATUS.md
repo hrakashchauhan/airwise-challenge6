@@ -2,7 +2,7 @@
 
 ## Recovery integration - 2026-11-30
 
-- **Blueprint correction:** `render.yaml` now enables the primary no-key CAMS forecast adapter (`AIRWISE_ENABLE_CAMS_FORECAST=true`). Optional Open-Meteo weather, IMD, OpenAI, and other credentialed/context-only adapters remain opt-in; this avoids presenting unavailable services as active.
+- **Blueprint correction:** `render.yaml` now enables the primary no-key CAMS forecast adapter (`AIRWISE_ENABLE_CAMS_FORECAST=true`) and pins both services to `autoDeployTrigger: checksPass`. Optional Open-Meteo weather, IMD, OpenAI, and other credentialed/context-only adapters remain opt-in; this avoids presenting unavailable services as active.
 
 - Integrated backend configuration, provider-adapter, and geospatial recovery work on `main`.
 - Added safe aliases for the supplied `ENVIRONMENT` / `CORS_ALLOWED_ORIGINS` names, validated official Open-Meteo endpoints, wired the supplied FIRMS source setting, fixed OpenAQ v3 longitude/latitude ordering, bounded provider payloads, preserved coarse coordinate privacy, and removed invalid `0,0` station markers.
