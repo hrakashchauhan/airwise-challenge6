@@ -121,22 +121,26 @@ Follow these 20 steps **in order**. Never paste secrets, API keys, passwords, or
 | `SUPABASE_JWT_ISSUER` | `https://xvwmvolauhtfslylvfmc.supabase.co/auth/v1` | Public | Must match JWT `iss` claim |
 | `SUPABASE_JWKS_URL` | `https://xvwmvolauhtfslylvfmc.supabase.co/auth/v1/.well-known/jwks.json` | Public | ES256 JWKS endpoint |
 | `SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_...` (from Supabase Project Settings → API Keys) | Public (browser/API key; RLS enforces access) | Required for FastAPI → Supabase Data API forwarding |
+| `AIRWISE_ENABLE_IMD_WEATHER` | `true` | Public | Enables the IMD weather adapter; Open-Meteo remains the explicit fallback |
+| `IMD_API_KEY` | Registered IMD API key | **SECRET** | IP-bound provider credential; allowlist the service egress IP |
+| `IMD_API_EMAIL` | Registered IMD account email | **SECRET** | Used server-side to obtain the short-lived JWT |
+| `IMD_API_PASSWORD` | Registered IMD account password | **SECRET** | Used server-side to obtain the short-lived JWT; never expose in logs or Git |
 | `OPENAI_CHAT_ENABLED` | `true` (ONLY after key & model are set) or `false` | Public | Controls runtime OpenAI Responses API |
-| `OPENAI_MODEL` | Verified OpenAI model supporting Responses API + Structured Outputs (e.g., `gpt-4.1-mini` or `gpt-4o-mini`) | Public | Must match an enabled model in your OpenAI project |
+| `OPENAI_MODEL` | Verified OpenAI model supporting Responses API + Structured Outputs (currently staged as `gpt-5.4-mini`) | Public | Must match an enabled model in your OpenAI project |
 | `OPENAI_API_KEY` | Newly rotated `sk-proj-...` key | **SECRET** | Server-side only; never expose in `VITE_*` |
 | `MAX_CHAT_REQUESTS_PER_USER_PER_DAY` | `50` | Public | Atomic daily cap per authenticated user |
 | `MAX_GLOBAL_CHAT_REQUESTS_PER_MINUTE` | `60` | Public | Global short-window protection |
 | `OPENAI_MAX_OUTPUT_TOKENS` | `600` | Public | Bounded output tokens for Structured Outputs |
 | `LOG_LEVEL` | `INFO` | Public | Structured JSON logs |
 
-- **Do NOT add:** `SUPABASE_SERVICE_ROLE_KEY` (unneeded under RLS), unused `OPENAQ_API_KEY` / `CPCB_OGD_API_KEY` / `IMD_API_TOKEN`.
+- **Do NOT add:** unused `IMD_API_TOKEN`; the active adapter uses the private IMD API key and account credentials above.
 - **Success Looks Like:** All non-secret variables and secrets saved cleanly; `airwise-api` restarts with HTTP 200 on `/api/v1/health`.
 
 ## 11. OpenAI Project / Key Configuration (Rotate Compromised Keys First)
-- **Immediate Security Action:** Revoke the old OpenAI and OpenAQ keys previously shared in chat!
-  - OpenAI Keys URL: `https://platform.openai.com/api-keys` → Revoke old key → **Create new secret key** (Project-scoped, restricted permissions).
-  - OpenAQ Keys URL: `https://explore.openaq.org` → Revoke old key (keep `openaq_v3` disabled in AIRWISE until Indian station coverage is audited).
-- **Model Check:** Verify in OpenAI Dashboard → Project → **Limits** that your selected model (e.g., `gpt-4.1-mini`) is enabled and supports the **Responses API** with **Structured Outputs** (`json_schema`).
+- **Immediate Security Action:** Revoke any exposed/old OpenAI key and create a replacement only if you intend to use AI explanations.
+  - OpenAI Keys URL: `https://platform.openai.com/api-keys` → Revoke exposed/old key → **Create new secret key** (Project-scoped, restricted permissions).
+  - If an OpenAQ key is separately exposed, rotate it in the OpenAQ dashboard; OpenAQ is currently enabled and verified in AIRWISE.
+- **Model Check:** Verify in OpenAI Dashboard → Project → **Limits** that `gpt-5.4-mini` or your selected model is enabled and supports the **Responses API** with **Structured Outputs** (`json_schema`).
 - **Placement:** Enter the fresh `OPENAI_API_KEY` ONLY inside Render → `airwise-api` → **Environment** (and local untracked `.env` if testing locally). Never paste it in chat.
 - **Success Looks Like:** `POST /api/v1/assistant/message` returns `"ai_enabled": true` with `"fallback_reason": null` and valid `E003`/`E004`/`E010`/`E011` citations.
 - **Error / Resolution:** `ai_enabled: false` with `"fallback_reason": "ai_auth_error"` -> key invalid/revoked; `"ai_invalid_request"` -> model unsupported/disabled; `"ai_quota_exceeded"` -> billing credit/limit exhausted.

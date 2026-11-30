@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from app.adapters.base import AdapterHealth, BoundedTTLCache, coarse_cache_key, evaluate_freshness, haversine_km
 from app.adapters.data_gov_cpcb import CpcbOgdAdapter, CpcbStationRecord
+from app.adapters.imd_weather import ImdWeatherAdapter
 from app.adapters.nasa_firms import NasaFirmsAdapter
 from app.adapters.open_meteo_cams import OpenMeteoCamsAdapter, ParsedCamsDataset, UpstreamAdapterError
 from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
@@ -158,6 +159,7 @@ class AirService:
         cpcb_adapter: CpcbOgdAdapter | None = None,
         openaq_adapter: OpenAQv3Adapter | None = None,
         weather_adapter: OpenMeteoWeatherAdapter | None = None,
+        imd_adapter: ImdWeatherAdapter | None = None,
         firms_adapter: NasaFirmsAdapter | None = None,
         geocoder_adapter: PlacesGeocoderAdapter | None = None,
     ) -> None:
@@ -176,6 +178,12 @@ class AirService:
         self._weather_adapter = weather_adapter or OpenMeteoWeatherAdapter(
             enabled=settings.airwise_enable_open_meteo_weather,
             non_commercial_confirmed=settings.airwise_open_meteo_non_commercial_confirmed,
+        )
+        self._imd_adapter = imd_adapter or ImdWeatherAdapter(
+            enabled=settings.airwise_enable_imd_weather,
+            api_key=settings.resolved_imd_api_key(),
+            email=settings.resolved_imd_api_email(),
+            password=settings.resolved_imd_api_password(),
         )
         self._firms_adapter = firms_adapter or NasaFirmsAdapter(
             enabled=settings.airwise_enable_firms_fire,
@@ -787,6 +795,7 @@ class AirService:
             cpcb_adapter=self._cpcb_adapter,
             openaq_adapter=self._openaq_adapter,
             weather_adapter=self._weather_adapter,
+            imd_adapter=self._imd_adapter,
             firms_adapter=self._firms_adapter,
             geocoder_adapter=self._geocoder_adapter,
         )

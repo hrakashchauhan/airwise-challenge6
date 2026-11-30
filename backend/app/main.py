@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from jwt import PyJWKClient
 
 from app.adapters.data_gov_cpcb import CpcbOgdAdapter
+from app.adapters.imd_weather import ImdWeatherAdapter
 from app.adapters.nasa_firms import NasaFirmsAdapter
 from app.adapters.open_meteo_cams import OpenMeteoCamsAdapter
 from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
@@ -87,6 +88,18 @@ def create_app(
         endpoint_url=cfg.openmeteo_weather_base_url,
         http_transport=http_transport,
     )
+    imd_weather_adapter = ImdWeatherAdapter(
+        enabled=cfg.airwise_enable_imd_weather,
+        api_key=cfg.resolved_imd_api_key(),
+        email=cfg.resolved_imd_api_email(),
+        password=cfg.resolved_imd_api_password(),
+        timeout_seconds=cfg.upstream_timeout_seconds,
+        max_retries=cfg.upstream_max_retries,
+        retry_base_delay_seconds=cfg.upstream_retry_base_delay_seconds,
+        fresh_ttl_seconds=cfg.cache_fresh_ttl_seconds,
+        stale_ttl_seconds=cfg.cache_stale_ttl_seconds,
+        http_transport=http_transport,
+    )
     firms_adapter = NasaFirmsAdapter(
         enabled=cfg.airwise_enable_firms_fire,
         map_key=cfg.resolved_firms_key(),
@@ -114,6 +127,7 @@ def create_app(
         cpcb_adapter=cpcb_adapter,
         openaq_adapter=openaq_adapter,
         weather_adapter=weather_adapter,
+        imd_adapter=imd_weather_adapter,
         firms_adapter=firms_adapter,
         geocoder_adapter=geocoder_adapter,
     )
@@ -122,6 +136,7 @@ def create_app(
         cpcb_adapter=cpcb_adapter,
         openaq_adapter=openaq_adapter,
         weather_adapter=weather_adapter,
+        imd_weather_adapter=imd_weather_adapter,
         firms_adapter=firms_adapter,
         geocoder_adapter=geocoder_adapter,
         logger=logger,

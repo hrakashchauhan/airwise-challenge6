@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.adapters.base import AdapterHealth
 from app.adapters.data_gov_cpcb import CpcbOgdAdapter
+from app.adapters.imd_weather import ImdWeatherAdapter
 from app.adapters.nasa_firms import NasaFirmsAdapter
 from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
 from app.adapters.openaq_v3 import OpenAQv3Adapter
@@ -79,11 +80,23 @@ def build_source_status_items(
     weather_adapter: OpenMeteoWeatherAdapter,
     firms_adapter: NasaFirmsAdapter,
     geocoder_adapter: PlacesGeocoderAdapter,
+    imd_adapter: ImdWeatherAdapter | None = None,
 ) -> list[SourceStatusItem]:
     """Assemble explicit, honest provider statuses with zero hidden demo defaults in production."""
     cpcb_key_present = bool(settings.resolved_data_gov_key())
     openaq_key_present = bool(settings.resolved_openaq_key())
     firms_key_present = bool(settings.resolved_firms_key())
+    imd_credentials_complete = bool(
+        settings.resolved_imd_api_key()
+        and settings.resolved_imd_api_email()
+        and settings.resolved_imd_api_password()
+    )
+    effective_imd_adapter = imd_adapter or ImdWeatherAdapter(
+        enabled=settings.airwise_enable_imd_weather,
+        api_key=settings.resolved_imd_api_key(),
+        email=settings.resolved_imd_api_email(),
+        password=settings.resolved_imd_api_password(),
+    )
     items: list[SourceStatusItem] = [
         _source_item(
             cpcb_adapter.health(),
@@ -112,16 +125,13 @@ def build_source_status_items(
                 settings.airwise_open_meteo_non_commercial_confirmed,
             ),
         ),
-        SourceStatusItem(
-            provider="imd_weather",
-            status="disabled" if not settings.airwise_enable_imd_weather else "unavailable",
-            configuration="unsupported",
-            authentication="unverified" if settings.imd_api_token else "missing",
-            outcome="disabled",
-            note=(
-                "No approved IMD adapter is active in this deployment. "
-                "Open-Meteo can supply separate weather context when enabled."
+        _source_item(
+            effective_imd_adapter.health(),
+            configuration=_configuration(
+                settings.airwise_enable_imd_weather,
+                imd_credentials_complete,
             ),
+            credential_present=imd_credentials_complete,
         ),
         _source_item(
             firms_adapter.health(),

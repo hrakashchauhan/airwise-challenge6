@@ -26,6 +26,8 @@ services:
         value: "true"
       - key: AIRWISE_ENABLE_OPENAQ
         value: "true"
+      - key: AIRWISE_ENABLE_IMD_WEATHER
+        value: "true"
       - key: AIRWISE_ENABLE_FIRMS_FIRE
         value: "true"
       - key: DATA_GOV_IN_API_KEY
@@ -35,6 +37,12 @@ services:
       - key: OPENAQ_API_KEY
         sync: false
       - key: NASA_FIRMS_MAP_KEY
+        sync: false
+      - key: IMD_API_KEY
+        sync: false
+      - key: IMD_API_EMAIL
+        sync: false
+      - key: IMD_API_PASSWORD
         sync: false
       - key: NASA_FIRMS_SOURCE
         value: VIIRS_SNPP_NRT

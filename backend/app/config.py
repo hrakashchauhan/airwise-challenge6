@@ -75,7 +75,9 @@ class Settings(BaseSettings):
     openmeteo_weather_base_url: str = Field(
         default="https://api.open-meteo.com/v1/forecast"
     )
-    imd_api_token: SecretStr | None = Field(default=None)
+    imd_api_key: SecretStr | None = Field(default=None)
+    imd_api_email: SecretStr | None = Field(default=None)
+    imd_api_password: SecretStr | None = Field(default=None)
 
     # Geospatial / tile / geocoder configuration (separate from renderer)
     map_tile_provider: Literal["osm_standard", "carto_positron", "custom"] = Field(
@@ -183,6 +185,15 @@ class Settings(BaseSettings):
         if self.nasa_firms_map_key is None:
             return ""
         return self.nasa_firms_map_key.get_secret_value().strip()
+
+    def resolved_imd_api_key(self) -> str:
+        return self.imd_api_key.get_secret_value().strip() if self.imd_api_key else ""
+
+    def resolved_imd_api_email(self) -> str:
+        return self.imd_api_email.get_secret_value().strip() if self.imd_api_email else ""
+
+    def resolved_imd_api_password(self) -> str:
+        return self.imd_api_password.get_secret_value().strip() if self.imd_api_password else ""
 
     def resolved_clerk_issuer(self) -> str:
         return (self.clerk_issuer_url or "").strip().rstrip("/")

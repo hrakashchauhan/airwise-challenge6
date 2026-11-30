@@ -7,6 +7,7 @@ from collections import defaultdict
 
 from app.adapters.base import parse_and_validate_bbox
 from app.adapters.data_gov_cpcb import CpcbOgdAdapter
+from app.adapters.imd_weather import ImdWeatherAdapter
 from app.adapters.nasa_firms import NasaFirmsAdapter
 from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
 from app.adapters.openaq_v3 import OpenAQLocationRecord, OpenAQv3Adapter
@@ -36,6 +37,7 @@ from app.schemas.api import (
 )
 from app.services.air_service import cpcb_record_to_map_station, openaq_record_to_map_station
 from app.adapters.open_meteo_cams import UpstreamAdapterError
+from app.logging_utils import emit_event
 
 _TILE_ATTRIBUTIONS = {
     "osm_standard": OSM_ODBL_ATTRIBUTION,
@@ -54,6 +56,7 @@ class GeospatialService:
         cpcb_adapter: CpcbOgdAdapter,
         openaq_adapter: OpenAQv3Adapter,
         weather_adapter: OpenMeteoWeatherAdapter,
+        imd_weather_adapter: ImdWeatherAdapter,
         firms_adapter: NasaFirmsAdapter,
         geocoder_adapter: PlacesGeocoderAdapter,
         logger: logging.Logger,
@@ -62,6 +65,7 @@ class GeospatialService:
         self._cpcb = cpcb_adapter
         self._openaq = openaq_adapter
         self._weather = weather_adapter
+        self._imd_weather = imd_weather_adapter
         self._firms = firms_adapter
         self._geocoder = geocoder_adapter
         self._logger = logger
@@ -115,9 +119,9 @@ class GeospatialService:
                 label="Wind & Meteorology Dispersal Context",
                 source_kind="weather_context",
                 default_enabled=False,
-                available=self._weather.is_configured(),
-                attribution="Open-Meteo Weather API (non-commercial model grid)",
-                note="Wind speed/direction, temperature, humidity, and rain affecting pollutant dispersion.",
+                available=self._weather.is_configured() or self._imd_weather.is_configured(),
+                attribution="IMD station observations or Open-Meteo model weather context",
+                note="The response identifies the selected provider and distinguishes station conditions from model-grid context.",
             ),
             MapLayerDescriptor(
                 layer_id="fire_hotspots",
@@ -421,14 +425,43 @@ class GeospatialService:
         raise APIError(422, "VALIDATION_ERROR", "Unsupported station namespace.")
 
     async def get_weather_context(self, *, latitude: float, longitude: float, forecast_days: int = 2) -> WeatherContextResponse:
-        try:
-            dataset, stale = await self._weather.fetch_weather(
-                latitude=round(latitude, 2),
-                longitude=round(longitude, 2),
-                forecast_days=forecast_days,
-            )
-        except UpstreamAdapterError as exc:
-            raise APIError(503, exc.code, exc.message) from exc
+        dataset = None
+        stale = False
+        fallback_note: str | None = None
+        if self._imd_weather.is_configured():
+            try:
+                dataset, stale = await self._imd_weather.fetch_weather(
+                    latitude=latitude,
+                    longitude=longitude,
+                )
+            except UpstreamAdapterError as exc:
+                fallback_note = f"IMD weather unavailable ({exc.code}); using Open-Meteo when configured."
+                emit_event(
+                    self._logger,
+                    logging.WARNING,
+                    "source_fetch_failed",
+                    dependency="imd_weather",
+                    error_code=exc.code,
+                )
+        elif self._settings.airwise_enable_imd_weather:
+            fallback_note = "IMD weather is enabled but its API key/account credentials are incomplete."
+
+        if dataset is None:
+            try:
+                dataset, stale = await self._weather.fetch_weather(
+                    latitude=round(latitude, 2),
+                    longitude=round(longitude, 2),
+                    forecast_days=forecast_days,
+                )
+            except UpstreamAdapterError as exc:
+                if fallback_note:
+                    raise APIError(
+                        503,
+                        "WEATHER_CONTEXT_UNAVAILABLE",
+                        "IMD and Open-Meteo weather context are unavailable.",
+                    ) from exc
+                raise APIError(503, exc.code, exc.message) from exc
+        assert dataset is not None
 
         def _snap(pt) -> WeatherContextSnapshot:
             return WeatherContextSnapshot(
@@ -441,7 +474,11 @@ class GeospatialService:
             )
 
         return WeatherContextResponse(
-            location=LocationInfo(latitude=dataset.latitude, longitude=dataset.longitude, display_name=None),
+            location=LocationInfo(
+                latitude=dataset.latitude,
+                longitude=dataset.longitude,
+                display_name=dataset.display_name,
+            ),
             provider=dataset.provider,
             attribution=dataset.attribution,
             retrieved_at=dataset.retrieved_at,
@@ -449,7 +486,17 @@ class GeospatialService:
             stale=stale,
             current=_snap(dataset.current) if dataset.current else None,
             hourly=[_snap(pt) for pt in dataset.hourly],
-            limitations=["Meteorological dispersal model grid context only; not ground weather station telemetry."],
+            limitations=[
+                *(
+                    dataset.limitations
+                    or (
+                        ["Meteorological model-grid context only; not ground weather station telemetry."]
+                        if dataset.provider == "open_meteo_weather"
+                        else ["Weather context is not air-quality measurement or precise personal exposure."]
+                    )
+                ),
+                *([fallback_note] if fallback_note else []),
+            ],
         )
 
     async def get_fire_hotspots(self, *, bbox_str: str, days: int = 1, limit: int = 250) -> FireHotspotsResponse:

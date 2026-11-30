@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -20,6 +19,7 @@ from app.adapters.base import (
     evaluate_freshness,
 )
 from app.adapters.open_meteo_cams import UpstreamAdapterError
+from app.adapters.weather_context import WeatherContextDataset, WeatherContextPoint
 from app.logging_utils import emit_event
 
 logger = logging.getLogger("airwise.adapters.open_meteo_weather")
@@ -44,29 +44,6 @@ def _is_allowed_open_meteo_endpoint(endpoint_url: str) -> bool:
         )
     except ValueError:
         return False
-
-
-@dataclass(frozen=True)
-class WeatherContextPoint:
-    timestamp: datetime
-    temperature_2m_c: float | None
-    relative_humidity_2m_pct: float | None
-    precipitation_mm: float | None
-    wind_speed_10m_kmh: float | None
-    wind_direction_10m_deg: float | None
-
-
-@dataclass(frozen=True)
-class WeatherContextDataset:
-    latitude: float
-    longitude: float
-    retrieved_at: datetime
-    source_kind: str
-    provider: str
-    attribution: str
-    freshness: str
-    current: WeatherContextPoint | None
-    hourly: list[WeatherContextPoint]
 
 
 class OpenMeteoWeatherAdapter:
