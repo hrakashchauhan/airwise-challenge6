@@ -430,7 +430,8 @@ class AirService:
         A sluggish CPCB call must not hold a verified OpenAQ observation hostage.
         For the daily summary we return the first actual source response; for
         the richer Explore payload we allow both configured providers a short,
-        shared deadline and label a source that did not finish.
+        shared deadline and give the second provider a short grace period once
+        usable readings are already available.
         """
         tasks: dict[asyncio.Task[tuple[list[MapStationItem], str | None, list[str]]], str] = {}
         limitations: list[str] = []
@@ -455,8 +456,8 @@ class AirService:
                 label = tasks[task]
                 try:
                     provider_stations, source_used, provider_limitations = task.result()
-                except Exception as exc:  # Defensive boundary for a provider task.
-                    limitations.append(f"{label} lookup failed: {exc}")
+                except Exception:  # Defensive boundary for a provider task.
+                    limitations.append(f"{label} lookup failed unexpectedly.")
                     continue
                 stations.extend(provider_stations)
                 limitations.extend(provider_limitations)
@@ -464,38 +465,38 @@ class AirService:
                     sources_used.append(source_used)
 
         timeout_seconds = min(max(2.0, self._settings.upstream_timeout_seconds + 1.0), 12.0)
-        if prefer_first_verified:
-            pending = set(tasks)
-            deadline = asyncio.get_running_loop().time() + timeout_seconds
-            while pending:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    limitations.extend(f"{tasks[task]} lookup did not finish within the bounded wait." for task in pending)
-                    break
-                done, pending = await asyncio.wait(
-                    pending,
-                    timeout=remaining,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if not done:
-                    limitations.extend(f"{tasks[task]} lookup did not finish within the bounded wait." for task in pending)
-                    break
-                await collect(done)
-                if stations:
+        loop = asyncio.get_running_loop()
+        hard_deadline = loop.time() + timeout_seconds
+        deadline = hard_deadline
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(
+                pending,
+                timeout=max(0, deadline - loop.time()),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                for task in pending:
+                    label = tasks[task]
+                    if deadline < hard_deadline:
+                        limitations.append(f"{label} lookup did not finish before verified station results were returned.")
+                    else:
+                        message = f"{label} lookup did not finish within the bounded wait."
+                        limitations.append(message)
+                        adapter = self._cpcb_adapter if label == "CPCB data.gov.in" else self._openaq_adapter
+                        adapter.mark_request_timeout(message)
+                break
+            await collect(done)
+            if stations and pending:
+                if prefer_first_verified:
                     limitations.extend(f"{tasks[task]} lookup was not needed after a verified source responded." for task in pending)
                     break
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-        else:
-            done, pending = await asyncio.wait(set(tasks), timeout=timeout_seconds)
-            await collect(done)
-            for task in pending:
-                limitations.append(f"{tasks[task]} lookup did not finish within the bounded wait.")
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+                deadline = min(deadline, loop.time() + 2.0)
+
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
         freshness_rank = {"fresh": 0, "delayed": 1, "unknown": 2, "stale": 3}
         stations.sort(

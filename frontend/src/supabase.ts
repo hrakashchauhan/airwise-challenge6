@@ -90,6 +90,44 @@ export function isSupabaseConfigured(): boolean {
 let cachedClient: SupabaseClient | null = null;
 let cachedEnvSignature = '';
 
+type ClerkSessionAccess = {
+  getToken: (refresh: boolean) => Promise<string | null>;
+  signOut: () => Promise<unknown>;
+};
+
+let clerkSession: ClerkSessionAccess | null = null;
+
+function usesClerk(): boolean {
+  return Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
+}
+
+export function setClerkSessionAccess(access: ClerkSessionAccess | null): () => void {
+  clerkSession = access;
+  return () => {
+    if (clerkSession === access) clerkSession = null;
+  };
+}
+
+export async function signOutClerkSession(): Promise<boolean> {
+  if (!usesClerk()) return false;
+  const session = clerkSession;
+  clerkSession = null;
+  await session?.signOut();
+  return true;
+}
+
+async function getClerkAccessToken(refresh: boolean): Promise<string | null> {
+  const session = clerkSession;
+  if (!session) return null;
+
+  try {
+    const token = await session.getToken(refresh);
+    return session === clerkSession ? token : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getSupabaseClient(): SupabaseClient | null {
   if (!isSupabaseConfigured()) {
     return null;
@@ -111,17 +149,7 @@ export function getSupabaseClient(): SupabaseClient | null {
 }
 
 export async function getAccessToken(): Promise<string | null> {
-  const clerk = (window as unknown as {
-    Clerk?: { session?: { getToken: (options?: { template?: string }) => Promise<string | null> } };
-  }).Clerk;
-  if (clerk?.session?.getToken) {
-    try {
-      const clerkToken = await clerk.session.getToken();
-      if (clerkToken) return clerkToken;
-    } catch {
-      // Fall through to the legacy Supabase session when it is also configured.
-    }
-  }
+  if (usesClerk()) return getClerkAccessToken(false);
   const client = getSupabaseClient();
   if (!client) return null;
   const { data, error } = await client.auth.getSession();
@@ -132,6 +160,7 @@ export async function getAccessToken(): Promise<string | null> {
 }
 
 export async function refreshAccessToken(): Promise<string | null> {
+  if (usesClerk()) return getClerkAccessToken(true);
   const client = getSupabaseClient();
   if (!client) return null;
   const { data, error } = await client.auth.refreshSession();

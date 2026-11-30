@@ -29,6 +29,8 @@ export function SettingsPage() {
     saveProfileAndPreferences,
     importLocalChecks,
     clearCloudAirChecks,
+    deleteAccount,
+    cloudError,
     signOut,
   } = useAuth();
 
@@ -38,6 +40,7 @@ export function SettingsPage() {
     routines,
     goals,
     localSavedChecks,
+    liveConfigured,
     setPersona,
     setBudget,
     clearLocalChecks,
@@ -48,6 +51,10 @@ export function SettingsPage() {
   const [profileSavedMsg, setProfileSavedMsg] = useState('');
   const [importing, setImporting] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [confirmDeleteAccountOpen, setConfirmDeleteAccountOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState('');
+  const [deleteAccountSuccess, setDeleteAccountSuccess] = useState('');
 
   // Recovery password inline update if user landed on Settings in recovery mode
   const [newPassword, setNewPassword] = useState('');
@@ -121,6 +128,24 @@ export function SettingsPage() {
   const handleSignOut = async () => {
     await signOut();
     announce('Signed out.');
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!user || !liveConfigured || deletingAccount) return;
+    setDeletingAccount(true);
+    setDeleteAccountError('');
+    setDeleteAccountSuccess('');
+    try {
+      const deleted = await deleteAccount();
+      if (deleted) {
+        setConfirmDeleteAccountOpen(false);
+        setDeleteAccountSuccess('Your AIRWISE account and associated data were deleted.');
+      } else {
+        setDeleteAccountError('The server could not confirm account deletion. Check the service message below and try again.');
+      }
+    } finally {
+      setDeletingAccount(false);
+    }
   };
 
   const handleRecoveryPasswordUpdate = async () => {
@@ -492,15 +517,46 @@ export function SettingsPage() {
 
           <div className="settings-row">
             <div className="settings-row-copy">
-              <strong>Full account deletion (Phase 2: DEP-06)</strong>
+              <strong>Delete your AIRWISE account</strong>
               <span>
-                Self-serve full account erasure requires a Phase 2 server endpoint. Until Phase 2 is
-                deployed, you can clear all saved checks above and sign out; AIRWISE never displays
-                a simulated deletion button.
+                {user
+                  ? liveConfigured
+                    ? 'Permanently erase this account, saved places, profile, preferences, checks, plans, and account history. Your sign-in identity will also be removed.'
+                    : 'Account deletion is unavailable until the AIRWISE API is configured in this build.'
+                  : 'Sign in to request deletion of an account. Guest data remains on this device and can be removed with Delete device history above.'}
               </span>
             </div>
-            <span className="meta-pill">NOT DEPLOYED</span>
+            {user ? (
+              <button
+                type="button"
+                className="btn btn--danger btn--sm"
+                disabled={!liveConfigured || deletingAccount}
+                onClick={() => {
+                  setDeleteAccountError('');
+                  setConfirmDeleteAccountOpen(true);
+                }}
+              >
+                <Icon name="trash" size={14} />
+                <span>Delete account</span>
+              </button>
+            ) : <span className="meta-pill">ACCOUNT ONLY</span>}
           </div>
+
+          {cloudError && user && (
+            <div className="settings-row" role="alert">
+              <span className="settings-error-message">{cloudError}</span>
+            </div>
+          )}
+          {deleteAccountError && (
+            <div className="settings-row" role="alert">
+              <span className="settings-error-message">{deleteAccountError}</span>
+            </div>
+          )}
+          {deleteAccountSuccess && (
+            <div className="settings-row" role="status">
+              <span className="settings-success-message">{deleteAccountSuccess}</span>
+            </div>
+          )}
         </section>
       </div>
 
@@ -524,6 +580,22 @@ export function SettingsPage() {
         }}
         onCancel={() => setConfirmClearOpen(false)}
       />
+      <ConfirmDialog
+        open={confirmDeleteAccountOpen}
+        title="Permanently delete this account?"
+        description="This action cannot be undone. AIRWISE will remove this account’s stored data and request deletion of its sign-in identity. Device-local guest history is separate."
+        confirmLabel="Delete account permanently"
+        danger
+        busy={deletingAccount}
+        onConfirm={() => void handleDeleteAccount()}
+        onCancel={() => setConfirmDeleteAccountOpen(false)}
+      >
+        {(deleteAccountError || cloudError) && (
+          <p className="settings-error-message" role="alert">
+            {deleteAccountError || cloudError}
+          </p>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

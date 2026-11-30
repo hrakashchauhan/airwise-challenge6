@@ -6,6 +6,7 @@ export type Pollutant = {
   unit: string | null;
   averaging_period: string | null;
   valid_time?: string | null;
+  observed_at?: string | null;
   quality_note?: string | null;
 };
 
@@ -151,6 +152,98 @@ export type SourceStatusItem = {
   status: 'available' | 'stale' | 'disabled' | 'unavailable' | 'loading' | 'demo';
   note: string | null;
   last_success_at: string | null;
+  configuration?: 'configured' | 'missing' | 'disabled' | 'unsupported';
+  authentication?: 'not_required' | 'unverified' | 'verified' | 'rejected' | 'missing';
+  outcome?:
+    | 'pending'
+    | 'data'
+    | 'empty'
+    | 'stale_cache'
+    | 'timeout'
+    | 'rate_limited'
+    | 'network_error'
+    | 'provider_error'
+    | 'disabled';
+};
+
+export type MapStationItem = {
+  station_id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  provider: 'cpcb_ogd' | 'openaq_v3';
+  agency: string;
+  source_kind?: 'ground_observation';
+  country?: string | null;
+  city?: string | null;
+  state?: string | null;
+  is_monitor?: boolean;
+  observed_at?: string | null;
+  freshness: string;
+  reported_official_aqi?: number | null;
+  computed_cpcb_aqi?: number | null;
+  cpcb_category?: string | null;
+  aqi_methodology_note?: string | null;
+  dominant_pollutant?: string | null;
+  pollutants: Pollutant[];
+  source_url: string;
+};
+
+export type MapCluster = {
+  cluster_id: string;
+  latitude: number;
+  longitude: number;
+  station_count: number;
+  providers: string[];
+  sample_names: string[];
+};
+
+export type MapStationsResponse = {
+  bbox: number[];
+  zoom: number;
+  clustered: boolean;
+  clusters: MapCluster[];
+  stations: MapStationItem[];
+  stale: boolean;
+  sources_queried: string[];
+  limitations: string[];
+};
+
+export type PlaceSearchItem = {
+  display_name: string;
+  short_name: string;
+  latitude: number;
+  longitude: number;
+  country_code: string | null;
+  admin_area: string | null;
+  provider: string;
+  attribution: string;
+  source_kind: 'spatial_context';
+};
+
+export type PlaceSearchResponse = {
+  query: string;
+  results: PlaceSearchItem[];
+  attribution: string;
+};
+
+export type CoverageAreaResponse = {
+  location: { latitude: number; longitude: number; display_name: string | null };
+  nearest_stations_count: number;
+  providers_available: string[];
+  has_official_cpcb: boolean;
+  has_openaq: boolean;
+  has_forecast_grid: boolean;
+  has_weather_context: boolean;
+  has_fire_hotspots: boolean;
+  boundary_metadata: {
+    country_code: string | null;
+    admin_levels: string[];
+    attribution: string;
+    license: string;
+    limitations: string[];
+  };
+  limitations: string[];
 };
 
 export type HealthDependency = {

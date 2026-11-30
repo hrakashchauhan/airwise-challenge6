@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { useAir } from '../app/AirContext';
 import { useAuth } from '../app/AuthContext';
 import { RouteLink } from '../app/router';
@@ -10,24 +11,34 @@ import {
 } from '../components/AirDataComponents';
 import { EvidenceExplainerDrawer } from '../components/EvidenceExplainerDrawer';
 import { Icon } from '../components/Icon';
+import { StationReadingsSummary } from '../components/StationReadingsSummary';
 import { TimeSeriesChart } from '../components/TimeSeriesChart';
+import { useNearbyAir } from '../hooks/useNearbyAir';
 import {
   classifyConcentrationBand,
   describeRecordType,
   evaluateFreshness,
   formatAveragingPeriod,
+  formatRelativeAge,
   formatIstTimestamp,
   formatPollutantValue,
   POLLUTANT_META,
   selectPrimaryPollutant,
 } from '../domain/airQuality';
 import { formatPrecisionLabel } from '../domain/locations';
+import type { AirSummary } from '../types';
+
+const IndiaAirshedMap = lazy(() =>
+  import('../components/IndiaAirshedMap').then((module) => ({ default: module.IndiaAirshedMap })),
+);
 
 export function TodayPage() {
   const { user } = useAuth();
   const { t } = useTheme();
   const {
     city,
+    dataRefreshRevision,
+    selectCity,
     liveConfigured,
     welcomeVisible,
     summary,
@@ -49,11 +60,54 @@ export function TodayPage() {
     addDevicePlace,
   } = useAir();
 
-  const isUnavailable = summary.record_type === 'unknown' || summary.quality_status === 'unavailable';
-  const primary = selectPrimaryPollutant(summary.pollutants);
-  const band = classifyConcentrationBand(summary);
-  const freshness = evaluateFreshness(summary);
-  const recordMeta = describeRecordType(summary);
+  const nearbyAir = useNearbyAir(city.latitude, city.longitude, liveConfigured, dataRefreshRevision);
+  const nowMs = Date.now();
+  const freshStation = nearbyAir.data?.ground_observations
+    .map((station) => ({
+      station,
+      pollutants: station.pollutants.filter((item) => {
+        if (item.value === null || !Number.isFinite(item.value)) return false;
+        const validTime = item.observed_at || item.valid_time;
+        if (!validTime) return false;
+        const ageMinutes = (nowMs - Date.parse(validTime)) / 60_000;
+        return Number.isFinite(ageMinutes) && ageMinutes >= -5 && ageMinutes <= 120;
+      }),
+    }))
+    .find(({ station, pollutants }) =>
+      station.freshness.toLowerCase() === 'fresh' && selectPrimaryPollutant(pollutants) !== null,
+    ) ?? null;
+  const stationLead = freshStation?.station ?? null;
+  const stationLeadPollutants = freshStation?.pollutants ?? [];
+  const stationPrimary = selectPrimaryPollutant(stationLeadPollutants);
+  const stationValidTime = stationPrimary?.observed_at || stationPrimary?.valid_time || stationLead?.observed_at || null;
+  const leadSummary: AirSummary = stationLead
+    ? {
+        location: {
+          latitude: stationLead.latitude,
+          longitude: stationLead.longitude,
+          display_name: stationLead.name,
+        },
+        record_type: 'observation',
+        source: {
+          provider: stationLead.provider,
+          source_name: stationLead.name,
+          data_kind: 'station_observation',
+          source_url: stationLead.source_url,
+        },
+        retrieved_at: nearbyAir.retrievedAt ?? summary.retrieved_at,
+        valid_time: stationValidTime,
+        pollutants: stationLeadPollutants,
+        quality_status: 'valid',
+        limitations: nearbyAir.data?.limitations ?? [],
+      }
+    : summary;
+  const summaryUnavailable = summary.record_type === 'unknown' || summary.quality_status === 'unavailable';
+  const isUnavailable = leadSummary.record_type === 'unknown' || leadSummary.quality_status === 'unavailable';
+  const primary = stationLead ? stationPrimary : selectPrimaryPollutant(leadSummary.pollutants);
+  const band = classifyConcentrationBand(leadSummary);
+  const freshness = evaluateFreshness(leadSummary);
+  const recordMeta = describeRecordType(leadSummary);
+  const camsPrimary = selectPrimaryPollutant(summary.pollutants);
   const isPinned = devicePlaces.some(
     (p) =>
       p.city.toLowerCase() === city.city.toLowerCase() &&
@@ -129,7 +183,7 @@ export function TodayPage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <ProvenanceBadge summary={summary} />
+            <ProvenanceBadge summary={leadSummary} />
             {!welcomeVisible && (
               <button
                 type="button"
@@ -204,29 +258,51 @@ export function TodayPage() {
               <div className="aqi-scale-note">
                 <strong>AQI scale &amp; methodology status</strong>
                 <span>
-                  {summary.record_type === 'observation'
+                  {leadSummary.record_type === 'observation'
                     ? 'Showing station pollutant concentrations in μg/m³. Official CPCB National AQI requires verified 24h/8h multi-pollutant station sub-indices.'
-                    : isUnavailable
+                    : summaryUnavailable
                       ? 'No official AQI or concentration reading is available for this location right now.'
                       : 'Official Indian CPCB National AQI is not reported by regional model forecasts. Values above are modelled μg/m³ concentrations.'}
                 </span>
               </div>
             </div>
 
-            <PollutantStrip pollutants={summary.pollutants} isUnavailable={isUnavailable} />
+            <PollutantStrip pollutants={leadSummary.pollutants} isUnavailable={isUnavailable} />
+            {stationLead && (summary.record_type === 'forecast' || summary.record_type === 'model_estimate') && (
+              <div className="model-context-strip" aria-label="Separate regional model forecast context">
+                <div>
+                  <span className="eyebrow">SEPARATE MODEL FORECAST</span>
+                  <strong>{summary.source.source_name}</strong>
+                  <span>{summary.source.model_name || 'Regional forecast'} · not a station reading</span>
+                </div>
+                <div className="model-context-value">
+                  <strong>
+                    {camsPrimary
+                      ? `${formatPollutantValue(camsPrimary.value)} ${camsPrimary.unit || 'unit not reported'}`
+                      : 'No model value returned'}
+                  </strong>
+                  <span>
+                    {camsPrimary ? `${POLLUTANT_META[camsPrimary.pollutant].label} · ` : ''}
+                    {summary.valid_time ? `Valid ${formatIstTimestamp(summary.valid_time)}` : 'Valid time not reported'}
+                  </span>
+                </div>
+              </div>
+            )}
           </>
         )}
 
         <div className="provenance-footer">
           <div className="provenance-meta-items">
             <span>
-              <strong>{summary.source.source_name}</strong> ({recordMeta.subtitle})
+              <strong>{leadSummary.source.source_name}</strong>
+              {stationLead ? ` · ${stationLead.agency}` : ` (${recordMeta.subtitle})`}
             </span>
             <span className="tabular">
-              {summary.valid_time
-                ? `Valid ${formatIstTimestamp(summary.valid_time)}`
-                : `Retrieved ${formatIstTimestamp(summary.retrieved_at)}`}{' '}
-              · {freshness.label}
+              {stationLead
+                ? `${stationValidTime ? `Observed ${formatIstTimestamp(stationValidTime)} · ${formatRelativeAge(stationValidTime)}` : 'Observation time not reported'} · ${stationLead.freshness}`
+                : summary.valid_time
+                  ? `Valid ${formatIstTimestamp(summary.valid_time)}`
+                  : `Retrieved ${formatIstTimestamp(summary.retrieved_at)} · ${freshness.label}`}
             </span>
             {sourceNote && <span>{sourceNote}</span>}
           </div>
@@ -234,7 +310,7 @@ export function TodayPage() {
           <button
             type="button"
             className="btn btn--sm btn--secondary"
-            onClick={() => void saveCurrentAirCheck()}
+            onClick={() => void saveCurrentAirCheck(leadSummary)}
             disabled={isUnavailable}
             title={isUnavailable ? 'A verified environmental reading is required before this can be saved.' : undefined}
           >
@@ -242,6 +318,36 @@ export function TodayPage() {
             <span>{t.todaySaveCheck}</span>
           </button>
         </div>
+      </section>
+
+      <section className="today-map-overview" aria-label="Live station map and nearby observations">
+        <div className="today-map-pane">
+          <div className="today-map-heading">
+            <div>
+              <span className="eyebrow">YOUR LOCAL AIRSHED</span>
+              <h2>Ground stations around {city.city}</h2>
+              <p>Only verified station locations are marked. Forecast grids remain separate.</p>
+            </div>
+            <RouteLink to="/explore" className="btn btn--secondary btn--sm">
+              Explore map <Icon name="arrowRight" size={14} />
+            </RouteLink>
+          </div>
+          <Suspense fallback={<div className="map-loading-placeholder" role="status">Loading interactive map…</div>}>
+            <IndiaAirshedMap
+              selectedCity={city}
+              pinnedPlaces={devicePlaces}
+              onSelectCity={selectCity}
+              compact
+              refreshKey={dataRefreshRevision}
+            />
+          </Suspense>
+        </div>
+        <StationReadingsSummary
+          data={nearbyAir.data}
+          loading={nearbyAir.loading}
+          error={nearbyAir.error}
+          compact
+        />
       </section>
 
       {/* Editorial Asymmetric Two-Column Decision & Provenance Layout */}
@@ -254,7 +360,7 @@ export function TodayPage() {
                 <span className="eyebrow">YOUR DAY, UNDERSTOOD</span>
                 <h2 id="next-actions-heading">{t.todayNextActionsHeading}</h2>
                 <p>
-                  {isUnavailable
+                  {summaryUnavailable
                     ? 'General preparedness steps—not triggered by a current local environmental measurement.'
                     : `Selected deterministically (${plan.rule_version}) for your ${persona.replaceAll(
                         '_',
@@ -322,7 +428,7 @@ export function TodayPage() {
               />
             ) : (
               <p className="text-secondary" style={{ fontSize: 'var(--text-body-sm)' }}>
-                {isUnavailable
+                {summaryUnavailable
                   ? 'No forecast series is available for this location. Model forecasts, when available, represent broad ~45 km regional grids rather than street-level readings.'
                   : 'No 24-hour forecast series was returned for this location.'}
               </p>
@@ -371,7 +477,7 @@ export function TodayPage() {
           </section>
 
           {/* Data Provenance & Limitations */}
-          <SourceDisclosure summary={summary} />
+          <SourceDisclosure summary={leadSummary} />
 
           {/* Secondary Grounded Explainer (Replaces chatbot tab) */}
           <EvidenceExplainerDrawer

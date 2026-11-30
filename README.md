@@ -4,12 +4,14 @@ AIRWISE helps residents, students/commuters, outdoor workers, caregivers, househ
 
 ## About
 
-AIRWISE is an India-first air-quality decision assistant. It combines clearly attributed environmental observations and model context with practical daily guidance, while showing freshness, source limitations, and unavailable states instead of substituting demo readings.
+AIRWISE is an India-first environmental intelligence product for understanding local air quality. It brings verified nearby monitor readings, clearly separated CAMS forecasts and weather context, satellite fire detections, location search, and practical daily guidance into a map-centred experience. Every reading carries its source and time; limited coverage, stale measurements, and unavailable providers are shown explicitly rather than filled with invented values.
 
-- **Live application:** [airwise-web.onrender.com](https://airwise-web.onrender.com)
+- **Try the guest preview:** [airwise-web.onrender.com](https://airwise-web.onrender.com)
 - **API base URL:** [airwise-api-ixcr.onrender.com/api/v1](https://airwise-api-ixcr.onrender.com/api/v1)
 - **API health:** [airwise-api-ixcr.onrender.com/api/v1/health](https://airwise-api-ixcr.onrender.com/api/v1/health)
 - **Source repository:** [github.com/hrakashchauhan/airwise-challenge6](https://github.com/hrakashchauhan/airwise-challenge6)
+
+The guest preview can be explored without an account. Select an Indian location to inspect the latest source-attributed monitor readings and CAMS forecast, open Explore to filter real station markers, or submit a place name for geocoding. Provider availability is reported by the deployed service and can change with its live credentials and upstream coverage.
 
 ## Architecture
 - **GitHub:** [Central source repository and CI](https://github.com/hrakashchauhan/airwise-challenge6) (`main` branch).

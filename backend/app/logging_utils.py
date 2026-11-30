@@ -59,7 +59,7 @@ _BEARER_RE = re.compile(r"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b")
 _API_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{10,}\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s-]{8,}\d)(?!\d)")
+_PHONE_RE = re.compile(r"(?<![\w-])(?:\+?\d[\d\s-]{8,}\d)(?![\w-])")
 _COORD_RE = re.compile(r"-?\d{1,3}\.\d{4,}")
 
 

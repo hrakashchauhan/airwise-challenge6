@@ -50,6 +50,54 @@ function desktopNav() {
   return within(screen.getByRole('navigation', { name: 'Main navigation' }));
 }
 
+async function openSettingsWithMockAccountDelete(deletionStatus: number) {
+  vi.stubEnv('VITE_DATA_MODE', 'live');
+  vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+  authMocks.getSession.mockResolvedValue({
+    data: {
+      session: { user: { id: 'user-a-id', email: 'asha@example.com' }, access_token: 'test-access-token-123' },
+    },
+  });
+  const deleteRequests: RequestInit[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    if (url.endsWith('/api/v1/me') && method === 'DELETE') {
+      deleteRequests.push(init || {});
+      return deletionStatus === 200
+        ? new Response(JSON.stringify({ deleted: true, user_id: 'user-a-id', provider: 'supabase', deleted_tables: [], clerk_deleted: false }), { status: 200 })
+        : new Response(JSON.stringify({ error: { code: 'ACCOUNT_DELETE_UNAVAILABLE', message: 'Account deletion service is temporarily unavailable.' } }), { status: deletionStatus });
+    }
+    if (url.endsWith('/api/v1/me/profile')) {
+      return new Response(JSON.stringify({ user_id: 'user-a-id', display_name: 'Asha', locale: 'en', onboarding_completed: true }), { status: 200 });
+    }
+    if (url.endsWith('/api/v1/me/preferences')) {
+      return new Response(JSON.stringify({ user_id: 'user-a-id', persona: 'resident', budget_preference: 'no_cost', routine: [], goals: [], history_enabled: true }), { status: 200 });
+    }
+    if (url.endsWith('/api/v1/me/ai-usage')) {
+      return new Response(JSON.stringify({ usage_date_utc: '2026-11-30', used_today: 0, daily_limit: 50, remaining_today: 50, reset_at_utc: '2026-12-01T00:00:00Z', per_minute_limit: 60, ai_configured: false }), { status: 200 });
+    }
+    if (url.endsWith('/api/v1/me/air-checks') || url.endsWith('/api/v1/me/plans') || url.endsWith('/api/v1/me/actions')) {
+      return new Response(JSON.stringify({ items: [], page: 0, page_size: 20, has_more: false }), { status: 200 });
+    }
+    if (url.includes('/api/v1/me/reports/')) {
+      return new Response(JSON.stringify({}), { status: 200 });
+    }
+    if (url.endsWith('/api/v1/health')) {
+      return new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0', readiness: 'healthy' }), { status: 200 });
+    }
+    if (url.endsWith('/api/v1/source-status')) return new Response(JSON.stringify({ sources: [] }), { status: 200 });
+    return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Not found' } }), { status: 404 });
+  }));
+  window.history.replaceState(null, '', '/settings');
+  render(<App />);
+  expect((await screen.findAllByText('asha@example.com')).length).toBeGreaterThan(0);
+  await userEvent.click(screen.getByRole('button', { name: 'Delete account' }));
+  expect(screen.getByRole('dialog', { name: 'Permanently delete this account?' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Delete account permanently' }));
+  return deleteRequests;
+}
+
 describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows', () => {
   let fetchedUrls: { url: string; auth: string | null }[] = [];
 
@@ -649,5 +697,23 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     await userEvent.type(screen.getByLabelText('Password'), 'Str0ngPass!');
     await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
     expect(window.location.pathname).toBe('/plan');
+  });
+
+  it('deletes an account only after confirmation and signs out after server confirmation', async () => {
+    const deleteRequests = await openSettingsWithMockAccountDelete(200);
+
+    expect(deleteRequests).toHaveLength(1);
+    expect(await screen.findByText('Your AIRWISE account and associated data were deleted.')).toBeInTheDocument();
+    expect(screen.getByText('Guest on this device')).toBeInTheDocument();
+    expect(authMocks.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the confirmed delete dialog open and reports a server failure', async () => {
+    const deleteRequests = await openSettingsWithMockAccountDelete(503);
+
+    expect(deleteRequests).toHaveLength(1);
+    expect(screen.getByRole('dialog', { name: 'Permanently delete this account?' })).toBeInTheDocument();
+    expect(screen.getAllByRole('alert').some((alert) => /temporarily unavailable/i.test(alert.textContent || ''))).toBe(true);
+    expect(authMocks.signOut).not.toHaveBeenCalled();
   });
 });

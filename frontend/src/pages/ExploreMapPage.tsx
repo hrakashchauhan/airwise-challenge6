@@ -1,21 +1,29 @@
-import { useDeferredValue, useEffect, useState, type FormEvent } from 'react';
+import { useDeferredValue, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, isLiveConfigured } from '../api';
 import { useAir } from '../app/AirContext';
 import { useRouter } from '../app/router';
 import { ProvenanceBadge } from '../components/AirDataComponents';
 import { Icon } from '../components/Icon';
 import { IndiaAirshedMap } from '../components/IndiaAirshedMap';
+import { SourceHealthPanel } from '../components/SourceHealthPanel';
 import { formatIstTimestamp, formatPollutantValue, POLLUTANT_META } from '../domain/airQuality';
 import { formatPrecisionLabel, searchSupportedCities } from '../domain/locations';
 import { validateCoordinatesInput } from '../domain/validation';
-import type { CurrentAirQualityResponse, FireHotspotsResponse } from '../types';
+import type {
+  CoverageAreaResponse,
+  CurrentAirQualityResponse,
+  FireHotspotsResponse,
+  PlaceSearchItem,
+} from '../types';
 
 export function ExploreMapPage() {
   const { navigate } = useRouter();
   const {
     city,
+    dataRefreshRevision,
     summary,
     sources,
+    sourceNote,
     recentLocations,
     devicePlaces,
     selectCity,
@@ -25,8 +33,10 @@ export function ExploreMapPage() {
   } = useAir();
 
   const [query, setQuery] = useState('');
+  const [showAllPresets, setShowAllPresets] = useState(false);
   const deferredQuery = useDeferredValue(query);
   const matches = searchSupportedCities(deferredQuery);
+  const visibleMatches = matches.length > 4 && !showAllPresets ? matches.slice(0, 4) : matches;
 
   const [latInput, setLatInput] = useState('');
   const [lonInput, setLonInput] = useState('');
@@ -38,6 +48,16 @@ export function ExploreMapPage() {
   const [fires, setFires] = useState<FireHotspotsResponse | null>(null);
   const [firesLoading, setFiresLoading] = useState(false);
   const [firesError, setFiresError] = useState('');
+  const [coverage, setCoverage] = useState<CoverageAreaResponse | null>(null);
+  const [coverageLoading, setCoverageLoading] = useState(false);
+  const [coverageError, setCoverageError] = useState('');
+  const [placeSearchResults, setPlaceSearchResults] = useState<PlaceSearchItem[]>([]);
+  const [placeSearchAttribution, setPlaceSearchAttribution] = useState('');
+  const [placeSearchLoading, setPlaceSearchLoading] = useState(false);
+  const [placeSearchError, setPlaceSearchError] = useState('');
+  const [reverseNotice, setReverseNotice] = useState('');
+  const searchControllerRef = useRef<AbortController | null>(null);
+  const reverseLookupKeyRef = useRef('');
 
   useEffect(() => {
     if (!isLiveConfigured()) {
@@ -47,6 +67,9 @@ export function ExploreMapPage() {
       setFires(null);
       setFiresLoading(false);
       setFiresError('');
+      setCoverage(null);
+      setCoverageLoading(false);
+      setCoverageError('');
       return;
     }
 
@@ -92,8 +115,109 @@ export function ExploreMapPage() {
         if (!controller.signal.aborted) setFiresLoading(false);
       });
 
+    setCoverageLoading(true);
+    setCoverageError('');
+    void api
+      .coverage(city.latitude, city.longitude, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setCoverage(response);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setCoverage(null);
+          setCoverageError(error instanceof Error ? error.message : 'Location coverage could not be retrieved.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCoverageLoading(false);
+      });
+
     return () => controller.abort();
-  }, [city.latitude, city.longitude]);
+  }, [city.latitude, city.longitude, dataRefreshRevision]);
+
+  useEffect(() => () => searchControllerRef.current?.abort(), []);
+
+  useEffect(() => {
+    const isBrowserPoint = city.precision === 'browser_approximate';
+    const isUnlabelledCoordinate = city.precision === 'custom_coordinates' && city.city.startsWith('Point ');
+    if (!isBrowserPoint && !isUnlabelledCoordinate) return;
+
+    const lookupKey = `${city.latitude.toFixed(4)},${city.longitude.toFixed(4)}`;
+    if (reverseLookupKeyRef.current === lookupKey || !isLiveConfigured()) return;
+    reverseLookupKeyRef.current = lookupKey;
+    const controller = new AbortController();
+    setReverseNotice('Resolving a nearby place name for these coordinates…');
+    void api.reversePlace(city.latitude, city.longitude, controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        const found = response.results[0];
+        if (!found) {
+          setReverseNotice('No place name was returned; your selected coordinates remain active.');
+          return;
+        }
+        const name = found.short_name.trim() || found.display_name.split(',')[0].trim();
+        const state = found.admin_area || found.country_code?.toUpperCase() || city.state;
+        setReverseNotice(`${response.attribution} · place label only; coordinates are unchanged.`);
+        if (name && (city.city === 'Approximate location' || city.city.startsWith('Point '))) {
+          selectCity({ ...city, city: name.slice(0, 80), state });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setReverseNotice(`Place name unavailable: ${error instanceof Error ? error.message : 'geocoder request failed'}`);
+        }
+      });
+    return () => controller.abort();
+  }, [city.city, city.latitude, city.longitude, city.precision, city.state, selectCity]);
+
+  const handlePlaceSearch = async (event: FormEvent) => {
+    event.preventDefault();
+    const cleaned = query.trim();
+    if (cleaned.length < 2) {
+      setPlaceSearchResults([]);
+      setPlaceSearchError('Enter at least two characters before searching place names.');
+      return;
+    }
+    searchControllerRef.current?.abort();
+    const controller = new AbortController();
+    searchControllerRef.current = controller;
+    setPlaceSearchLoading(true);
+    setPlaceSearchError('');
+    setPlaceSearchResults([]);
+    setPlaceSearchAttribution('');
+    try {
+      const response = await api.searchPlaces(cleaned, controller.signal);
+      if (controller.signal.aborted) return;
+      setPlaceSearchResults(response.results.filter((item) =>
+        Number.isFinite(item.latitude) && item.latitude >= -90 && item.latitude <= 90 &&
+        Number.isFinite(item.longitude) && item.longitude >= -180 && item.longitude <= 180,
+      ));
+      setPlaceSearchAttribution(response.attribution);
+      if (response.results.length === 0) setPlaceSearchError('No geocoded places matched that search. Your local city presets remain available.');
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setPlaceSearchError(error instanceof Error ? error.message : 'Place search is temporarily unavailable.');
+      }
+    } finally {
+      if (!controller.signal.aborted) setPlaceSearchLoading(false);
+    }
+  };
+
+  const chooseGeocodedPlace = (place: PlaceSearchItem) => {
+    const latitude = Math.round(place.latitude * 10_000) / 10_000;
+    const longitude = Math.round(place.longitude * 10_000) / 10_000;
+    selectCity({
+      city: (place.short_name.trim() || place.display_name.split(',')[0].trim()).slice(0, 80),
+      state: place.admin_area || place.country_code?.toUpperCase() || 'Geocoded place',
+      latitude,
+      longitude,
+      precision: 'geocoded_place',
+    });
+    setPlaceSearchResults([]);
+    setPlaceSearchAttribution(place.attribution);
+    setReverseNotice(`${place.attribution} · selected coordinates rounded to four decimal places.`);
+    setQuery(place.short_name);
+  };
 
   const handleCustomCoordinates = (e: FormEvent) => {
     e.preventDefault();
@@ -140,13 +264,14 @@ export function ExploreMapPage() {
             <div style={{ display: 'grid', gap: 'var(--space-4)' }}>
               <div style={{ display: 'grid', gap: '4px' }}>
                 <h2 id="city-search-heading" style={{ fontSize: 'var(--text-h3)' }}>
-                  Find a supported city
+                  Find a place
                 </h2>
                 <span className="text-secondary" style={{ fontSize: 'var(--text-caption)' }}>
                   Search by city or state across AIRWISE’s verified Indian reference presets.
                 </span>
               </div>
 
+              <form className="location-search-form" onSubmit={(event) => void handlePlaceSearch(event)}>
               <div className="field">
                 <label className="sr-only" htmlFor="explore-city-search">
                   Search city or state
@@ -160,15 +285,24 @@ export function ExploreMapPage() {
                     type="search"
                     className="input"
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setShowAllPresets(false);
+                      searchControllerRef.current?.abort();
+                      setPlaceSearchLoading(false);
+                      setPlaceSearchResults([]);
+                      setPlaceSearchAttribution('');
+                      setPlaceSearchError('');
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape' && query) {
                         e.preventDefault();
                         setQuery('');
-                      }
-                      if (e.key === 'Enter' && matches.length === 1) {
-                        e.preventDefault();
-                        selectCity(matches[0]);
+                        searchControllerRef.current?.abort();
+                        setPlaceSearchLoading(false);
+                        setPlaceSearchResults([]);
+                        setPlaceSearchAttribution('');
+                        setPlaceSearchError('');
                       }
                     }}
                     placeholder="Search Delhi, Kochi, Patna, Maharashtra…"
@@ -179,13 +313,33 @@ export function ExploreMapPage() {
                       type="button"
                       className="search-clear-btn"
                       aria-label="Clear search query"
-                      onClick={() => setQuery('')}
+                      onClick={() => {
+                        setQuery('');
+                        searchControllerRef.current?.abort();
+                        setPlaceSearchLoading(false);
+                        setPlaceSearchResults([]);
+                        setPlaceSearchAttribution('');
+                        setPlaceSearchError('');
+                      }}
                     >
                       <Icon name="close" size={14} />
                     </button>
                   )}
                 </div>
               </div>
+
+              <button
+                type="submit"
+                className="btn btn--primary"
+                disabled={placeSearchLoading || query.trim().length < 2}
+              >
+                <Icon name="search" size={15} />
+                {placeSearchLoading ? 'Searching…' : 'Search place names'}
+              </button>
+              <span id="place-search-help" className="text-tertiary location-search-help">
+                OpenStreetMap search uses only the text you submit. Local presets filter as you type.
+              </span>
+              </form>
 
               {matches.length === 0 ? (
                 <div
@@ -204,7 +358,10 @@ export function ExploreMapPage() {
                     <button
                       type="button"
                       className="btn btn--sm btn--secondary"
-                      onClick={() => setQuery('')}
+                      onClick={() => {
+                        setQuery('');
+                        setShowAllPresets(true);
+                      }}
                     >
                       Show all 13 presets
                     </button>
@@ -212,7 +369,7 @@ export function ExploreMapPage() {
                 </div>
               ) : (
                 <ul className="city-result-list" aria-label="Matching supported cities">
-                  {matches.map((item) => {
+                  {visibleMatches.map((item) => {
                     const active =
                       item.city.toLowerCase() === city.city.toLowerCase() &&
                       Math.abs(item.latitude - city.latitude) < 0.02;
@@ -244,7 +401,50 @@ export function ExploreMapPage() {
                 </ul>
               )}
 
+              {matches.length > 4 && (
+                <button
+                  type="button"
+                  className="text-action explore-preset-toggle"
+                  onClick={() => setShowAllPresets((visible) => !visible)}
+                  aria-expanded={showAllPresets}
+                >
+                  {showAllPresets ? 'Show fewer presets' : `Show all ${matches.length} presets`}
+                </button>
+              )}
+
+              {(placeSearchLoading || placeSearchError || placeSearchResults.length > 0 || reverseNotice) && (
+                <section className="geocoder-results" aria-live="polite" aria-labelledby="geocoder-results-heading">
+                  <div className="geocoder-results-heading">
+                    <div>
+                      <span className="eyebrow">PLACE NAME LOOKUP</span>
+                      <h3 id="geocoder-results-heading">OpenStreetMap results</h3>
+                    </div>
+                    {placeSearchAttribution && <span className="geocoder-attribution">{placeSearchAttribution}</span>}
+                  </div>
+                  {placeSearchLoading && <p role="status" className="text-secondary">Searching the submitted place name…</p>}
+                  {placeSearchError && <p role="status" className="text-secondary">{placeSearchError}</p>}
+                  {placeSearchResults.length > 0 && (
+                    <ul className="geocoder-result-list">
+                      {placeSearchResults.map((place, index) => (
+                        <li key={`${place.latitude}-${place.longitude}-${index}`}>
+                          <button type="button" className="geocoder-result" onClick={() => chooseGeocodedPlace(place)}>
+                            <span>
+                              <strong>{place.short_name}</strong>
+                              <small>{place.admin_area || place.display_name}</small>
+                            </span>
+                            <span className="tabular">{place.latitude.toFixed(3)}°, {place.longitude.toFixed(3)}°</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {reverseNotice && <p role="status" className="text-tertiary">{reverseNotice}</p>}
+                </section>
+              )}
+
               {recentLocations.length > 0 && (
+                <details className="explore-secondary-tools">
+                  <summary>Recent locations <span>Stored on this browser</span></summary>
                 <div style={{ display: 'grid', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--color-divider)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span className="eyebrow">RECENT ON THIS BROWSER</span>
@@ -270,11 +470,14 @@ export function ExploreMapPage() {
                     ))}
                   </div>
                 </div>
+                </details>
               )}
             </div>
           </section>
 
           {/* Manual Coordinate Fallback */}
+          <details className="explore-secondary-tools">
+          <summary>Manual coordinate lookup <span>Decimal degrees and an optional area label</span></summary>
           <section className="surface" aria-labelledby="custom-coord-heading">
             <form onSubmit={handleCustomCoordinates} style={{ display: 'grid', gap: 'var(--space-3)' }}>
               <h2 id="custom-coord-heading" style={{ fontSize: 'var(--text-h3)' }}>
@@ -341,6 +544,7 @@ export function ExploreMapPage() {
               </div>
             </form>
           </section>
+          </details>
         </div>
 
         {/* Right column: Map + Active Location Detail + Adapter Status */}
@@ -350,6 +554,7 @@ export function ExploreMapPage() {
               selectedCity={city}
               pinnedPlaces={devicePlaces}
               onSelectCity={(chosen) => selectCity(chosen)}
+              refreshKey={dataRefreshRevision}
             />
           </section>
 
@@ -525,50 +730,15 @@ export function ExploreMapPage() {
             </div>
           </section>
 
-          {/* Source Adapter Status Transparency */}
-          <section className="surface" aria-labelledby="adapters-heading">
-            <div style={{ display: 'grid', gap: 'var(--space-3)' }}>
-              <div>
-                <span className="eyebrow">COVERAGE TRANSPARENCY</span>
-                <h2 id="adapters-heading" style={{ fontSize: 'var(--text-h3)', marginTop: '4px' }}>
-                  Environmental source connectors
-                </h2>
-                <p className="text-secondary" style={{ fontSize: 'var(--text-caption)', marginTop: '4px' }}>
-                  Physical ground-station markers require verified CPCB OGD or OpenAQ v3 connector
-                  credentials (Phase 2: DEP-01 &amp; DEP-02). AIRWISE never plots synthetic stations.
-                </p>
-              </div>
-
-              {sources.length > 0 ? (
-                <div className="source-adapter-grid">
-                  {sources.map((src) => (
-                    <div key={src.provider} className="adapter-card">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                        <strong style={{ fontSize: 'var(--text-label)' }}>{src.provider}</strong>
-                        <span className="meta-pill" style={{ textTransform: 'capitalize' }}>
-                          {src.status}
-                        </span>
-                      </div>
-                      {src.note && (
-                        <span className="text-secondary" style={{ fontSize: 'var(--text-caption)' }}>
-                          {src.note}
-                        </span>
-                      )}
-                      {src.last_success_at && (
-                        <span className="text-tertiary tabular" style={{ fontSize: 'var(--text-caption)' }}>
-                          Last success: {formatIstTimestamp(src.last_success_at)}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-secondary" style={{ fontSize: 'var(--text-label)' }}>
-                  Environmental source connector status is unavailable because the AIRWISE API could not be reached.
-                </p>
-              )}
-            </div>
-          </section>
+          <SourceHealthPanel
+            sources={sources}
+            apiAvailable={isLiveConfigured() && Boolean(sourceNote) && sourceNote !== 'Source status is unavailable.'}
+            coverage={coverage}
+            coverageLoading={coverageLoading}
+            coverageError={coverageError}
+            nearbyAir={nearbyAir}
+            locationLabel={`${city.city}, ${city.state}`}
+          />
         </div>
       </div>
     </div>

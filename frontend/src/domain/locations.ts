@@ -38,6 +38,8 @@ export function formatPrecisionLabel(precision: string): string {
       return 'Approximate browser coarse coordinates';
     case 'custom_coordinates':
       return 'Custom WGS84 coordinates (~45 km CAMS grid)';
+    case 'geocoded_place':
+      return 'Geocoded place point';
     default:
       return precision.replaceAll('_', ' ');
   }
@@ -67,7 +69,12 @@ export function readStoredSelectedCity(): City | null {
     const raw = localStorage.getItem(SELECTED_CITY_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    return isValidCityShape(parsed) ? parsed : null;
+    if (!isValidCityShape(parsed)) return null;
+    if (parsed.precision === 'browser_approximate') {
+      localStorage.removeItem(SELECTED_CITY_KEY);
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -87,7 +94,14 @@ export function readRecentLocations(): City[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isValidCityShape).slice(0, 6);
+    const locations = parsed
+      .filter(isValidCityShape)
+      .filter((city) => city.precision !== 'browser_approximate')
+      .slice(0, 6);
+    if (locations.length !== parsed.length) {
+      localStorage.setItem(RECENT_LOCATIONS_KEY, JSON.stringify(locations));
+    }
+    return locations;
   } catch {
     return [];
   }

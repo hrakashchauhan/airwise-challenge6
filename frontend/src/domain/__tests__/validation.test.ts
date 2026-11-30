@@ -5,7 +5,7 @@ import {
   validateEmailAddress,
   validatePasswordStrength,
 } from '../validation';
-import { projectIndiaPoint, searchSupportedCities } from '../locations';
+import { projectIndiaPoint, readRecentLocations, readStoredSelectedCity, searchSupportedCities } from '../locations';
 import {
   fromDbBudget,
   fromDbPersona,
@@ -42,6 +42,9 @@ describe('Security & input validation invariants', () => {
     expect(validateCoordinatesInput('95', '77').ok).toBe(false);
     expect(validateCoordinatesInput('28.6', '195').ok).toBe(false);
     expect(validateCoordinatesInput('abc', '77').ok).toBe(false);
+    expect(validateCoordinatesInput('0x12', '77').ok).toBe(false);
+    expect(validateCoordinatesInput('1e2', '77').ok).toBe(false);
+    expect(validateCoordinatesInput('.5', '-76.25')).toEqual({ ok: true, latitude: 0.5, longitude: -76.25 });
     const valid = validateCoordinatesInput('9.9312', '76.2673');
     expect(valid).toEqual({ ok: true, latitude: 9.9312, longitude: 76.2673 });
   });
@@ -58,6 +61,24 @@ describe('Security & input validation invariants', () => {
     expect(projected.inBounds).toBe(true);
     expect(projected.x).toBeGreaterThan(36);
     expect(projected.y).toBeGreaterThan(28);
+  });
+
+  it('clears persisted browser GPS points from selected and recent location storage', () => {
+    localStorage.setItem(
+      'airwise-selected-city',
+      JSON.stringify({ city: 'Approximate location', state: 'Browser location', latitude: 23.03, longitude: 72.53, precision: 'browser_approximate' }),
+    );
+    localStorage.setItem(
+      'airwise-recent-locations',
+      JSON.stringify([
+        { city: 'Approximate location', state: 'Browser location', latitude: 23.03, longitude: 72.53, precision: 'browser_approximate' },
+        { city: 'Ahmedabad', state: 'Gujarat', latitude: 23.03, longitude: 72.53, precision: 'approximate_city_centre' },
+      ]),
+    );
+
+    expect(readStoredSelectedCity()).toBeNull();
+    expect(localStorage.getItem('airwise-selected-city')).toBeNull();
+    expect(readRecentLocations().map((place) => place.city)).toEqual(['Ahmedabad']);
   });
 
   it('parses OAuth and expired recovery callback parameters cleanly', () => {

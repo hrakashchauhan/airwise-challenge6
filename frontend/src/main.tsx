@@ -2,20 +2,25 @@ import React, { useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ClerkProvider, useAuth, useUser } from '@clerk/react';
 import App from './ui/App';
+import { setClerkSessionAccess } from './supabase';
 import './style.css';
 
 function ClerkSessionSync() {
-  const { isLoaded, isSignedIn } = useAuth();
+  const { isLoaded, isSignedIn, userId, getToken, signOut } = useAuth();
   const { user } = useUser();
 
   useEffect(() => {
     if (!isLoaded) return;
     const primaryEmail = user?.primaryEmailAddress?.emailAddress ?? null;
+    const unlinkSession = setClerkSessionAccess(isSignedIn && userId ? {
+      getToken: (refresh) => getToken(refresh ? { skipCache: true } : undefined),
+      signOut: () => signOut({ redirectUrl: '/' }),
+    } : null);
     window.dispatchEvent(
       new CustomEvent('airwise-clerk-auth', {
         detail: isSignedIn
           ? {
-              id: user?.id,
+              id: userId,
               email: primaryEmail,
               displayName:
                 user?.fullName ||
@@ -26,7 +31,8 @@ function ClerkSessionSync() {
           : null,
       }),
     );
-  }, [isLoaded, isSignedIn, user]);
+    return unlinkSession;
+  }, [getToken, isLoaded, isSignedIn, signOut, user, userId]);
 
   return null;
 }
@@ -43,8 +49,8 @@ function AppRoot() {
       signInFallbackRedirectUrl="/"
       signUpFallbackRedirectUrl="/"
     >
-      <ClerkSessionSync />
       {app}
+      <ClerkSessionSync />
     </ClerkProvider>
   );
 }

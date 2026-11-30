@@ -99,6 +99,7 @@ type AirContextValue = {
   forecastHours: 24 | 48 | 72;
   plan: PlanResponse;
   sources: SourceStatusItem[];
+  dataRefreshRevision: number;
   sourceNote: string;
   serviceStatus: string;
   busy: boolean;
@@ -127,7 +128,7 @@ type AirContextValue = {
   setIndoor: (next: IndoorContextState) => void;
   toggleActionDone: (actionId: string) => void;
   markActionNotFeasible: (actionId: string, reason: ActionReasonCode) => void;
-  saveCurrentAirCheck: () => Promise<void>;
+  saveCurrentAirCheck: (reading?: AirSummary) => Promise<void>;
   saveCurrentDailyPlan: () => Promise<void>;
   removeLocalCheck: (id: string) => void;
   clearLocalChecks: () => void;
@@ -165,6 +166,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
   const [forecastHours, setForecastHours] = useState<24 | 48 | 72>(24);
   const [plan, setPlan] = useState<PlanResponse>(() => generalPreparednessPlan());
   const [sources, setSources] = useState<SourceStatusItem[]>([]);
+  const [dataRefreshRevision, setDataRefreshRevision] = useState(0);
   const [sourceNote, setSourceNote] = useState('');
   const [serviceStatus, setServiceStatus] = useState<string>(() =>
     liveConfigured ? 'Checking AIRWISE API…' : '',
@@ -528,8 +530,11 @@ export function AirProvider({ children }: { children: ReactNode }) {
 
   const selectCity = useCallback((next: City, options?: { announce?: boolean }) => {
     setCity(next);
-    writeStoredSelectedCity(next);
-    setRecentLocations(pushRecentLocation(next));
+    // Browser-derived coordinates stay in memory until the person explicitly saves a place or check.
+    if (next.precision !== 'browser_approximate') {
+      writeStoredSelectedCity(next);
+      setRecentLocations(pushRecentLocation(next));
+    }
     markWelcomeDismissed();
     setWelcomeVisible(false);
     if (options?.announce !== false) {
@@ -607,13 +612,13 @@ export function AirProvider({ children }: { children: ReactNode }) {
     [plan.actions, plan.rule_version, recordCloudAction],
   );
 
-  const saveCurrentAirCheck = useCallback(async () => {
-    if (summary.quality_status === 'unavailable' || summary.record_type === 'unknown') {
+  const saveCurrentAirCheck = useCallback(async (reading: AirSummary = summary) => {
+    if (reading.quality_status === 'unavailable' || reading.record_type === 'unknown') {
       setAnnouncement('No verified environmental reading is available to save. You can still save a general daily plan.');
       return;
     }
     if (user) {
-      const ok = await saveCloudAirCheck(city, summary);
+      const ok = await saveCloudAirCheck(city, reading);
       if (ok) {
         setAnnouncement(`Air check for ${city.city} saved to your account.`);
       }
@@ -769,6 +774,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
 
   const refreshAll = useCallback(() => {
     setAnnouncement(`Refreshing air context for ${city.city}.`);
+    setDataRefreshRevision((revision) => revision + 1);
     checkHealthAndSources();
     void loadEnvironmentalContext(city, forecastHours);
   }, [checkHealthAndSources, city, forecastHours, loadEnvironmentalContext]);
@@ -784,6 +790,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
       forecastHours,
       plan,
       sources,
+      dataRefreshRevision,
       sourceNote,
       serviceStatus,
       busy,
@@ -832,6 +839,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
       city,
       clearLocalChecks,
       clearRecentLocationHistory,
+      dataRefreshRevision,
       devicePlaces,
       dismissWelcome,
       doneActionIds,

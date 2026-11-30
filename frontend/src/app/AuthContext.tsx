@@ -15,6 +15,7 @@ import {
   fromDbPersona,
   getSupabaseClient,
   isSupabaseConfigured,
+  signOutClerkSession,
   type LocalSavedCheck,
   type User,
 } from '../supabase';
@@ -76,6 +77,7 @@ type AuthContextValue = {
   saveCloudAirCheck: (city: City, summary: AirSummary) => Promise<boolean>;
   deleteCloudAirCheck: (id: string) => Promise<boolean>;
   clearCloudAirChecks: () => Promise<boolean>;
+  deleteAccount: () => Promise<boolean>;
   importLocalChecks: (items: LocalSavedCheck[]) => Promise<number | null>;
   saveCloudPlan: (city: City, plan: PlanResponse) => Promise<boolean>;
   deleteCloudPlan: (id: string) => Promise<boolean>;
@@ -95,7 +97,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const supabaseConfigured = isSupabaseConfigured();
   const authConfigured = supabaseConfigured || Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
   const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(() => supabaseConfigured);
+  const clerkConfigured = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
+  const [authLoading, setAuthLoading] = useState<boolean>(() => supabaseConfigured || clerkConfigured);
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
 
@@ -117,8 +120,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Deduplicate initial cloud hydration across getSession() and onAuthStateChange
   const hydratedUserIdRef = useRef<string | null>(null);
   const hydratingUserIdRef = useRef<string | null>(null);
+  const activeUserIdRef = useRef<string | null>(null);
+  const cloudIdentityVersionRef = useRef(0);
+  const cloudIdentityControllerRef = useRef<AbortController | null>(null);
 
   const clearCloudState = useCallback(() => {
+    cloudIdentityControllerRef.current?.abort();
+    cloudIdentityControllerRef.current = null;
+    cloudIdentityVersionRef.current += 1;
     hydratedUserIdRef.current = null;
     hydratingUserIdRef.current = null;
     setDisplayName('');
@@ -132,67 +141,98 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setCloudReport(null);
     setReportError('');
     setAiUsage(null);
+    setCloudBusy(false);
     setCloudError('');
   }, []);
 
   const handleAuthApiFailure = useCallback((err: unknown, fallbackMsg: string) => {
     if (err instanceof ApiError && err.isAborted) return;
-    if (err instanceof ApiError && err.status === 401) {
-      setSessionExpired(true);
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      clearCloudState();
+      if (err.status === 401) setSessionExpired(true);
     }
     setCloudError(err instanceof Error ? err.message : fallbackMsg);
-  }, []);
+  }, [clearCloudState]);
 
   const loadReport = useCallback(async (windowKind: 'weekly' | 'monthly') => {
+    const identityVersion = cloudIdentityVersionRef.current;
+    const identityId = activeUserIdRef.current;
+    const signal = cloudIdentityControllerRef.current?.signal;
+    if (!identityId || !signal || signal.aborted) return;
     setReportError('');
     try {
       const report =
         windowKind === 'weekly'
-          ? await api.me.getWeeklyReport()
-          : await api.me.getMonthlyReport();
+          ? await api.me.getWeeklyReport('Asia/Kolkata', signal)
+          : await api.me.getMonthlyReport('Asia/Kolkata', signal);
+      if (identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return;
       setCloudReport(report);
     } catch (err) {
+      if (identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        handleAuthApiFailure(err, 'Account history is unavailable.');
+      }
       setReportError(
         err instanceof Error ? err.message : 'Could not load history report right now.',
       );
     }
-  }, []);
+  }, [handleAuthApiFailure]);
 
   const loadAiQuota = useCallback(async () => {
+    const identityVersion = cloudIdentityVersionRef.current;
+    const identityId = activeUserIdRef.current;
+    const signal = cloudIdentityControllerRef.current?.signal;
+    if (!identityId || !signal || signal.aborted) return;
     try {
-      const quota = await api.me.getAiUsage();
+      const quota = await api.me.getAiUsage(signal);
+      if (identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return;
       setAiUsage(quota);
-    } catch {
-      // Optional endpoint; ignore if unavailable
+    } catch (err) {
+      if (identityVersion === cloudIdentityVersionRef.current && identityId === activeUserIdRef.current && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        handleAuthApiFailure(err, 'Account quota is unavailable.');
+      }
+      // Other failures are optional; older servers may not expose this endpoint.
     }
-  }, []);
+  }, [handleAuthApiFailure]);
 
   const loadCloudData = useCallback(
     async (page = 0, append = false, windowKind: 'weekly' | 'monthly' = reportWindow) => {
+      const identityVersion = cloudIdentityVersionRef.current;
+      const identityId = activeUserIdRef.current;
+      if (!identityId) return;
+      let identityController = cloudIdentityControllerRef.current;
+      if (!identityController || identityController.signal.aborted) {
+        identityController = new AbortController();
+        cloudIdentityControllerRef.current = identityController;
+      }
+      const signal = identityController.signal;
       setCloudBusy(true);
       setCloudError('');
       try {
         let profile;
         try {
-          profile = await api.me.getProfile();
+          profile = await api.me.getProfile(signal);
         } catch (err) {
+          if (signal.aborted || identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return;
           if (err instanceof ApiError && err.status === 404) {
             profile = await api.me.createProfile({
               display_name: null,
               locale,
               onboarding_completed: false,
-            });
+            }, signal);
           } else {
             throw err;
           }
         }
+        if (identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return;
 
         const [prefs, checksRes, plansRes, actionsRes] = await Promise.all([
-          api.me.getPreferences(),
-          api.me.listAirChecks(page, 20),
-          api.me.listPlans(0, 20),
-          api.me.listActions(0, 20),
+          api.me.getPreferences(signal),
+          api.me.listAirChecks(page, 20, signal),
+          api.me.listPlans(0, 20, signal),
+          api.me.listActions(0, 20, signal),
         ]);
+        if (identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return;
 
         setDisplayName(profile.display_name ?? '');
         if (profile.locale === 'hi') {
@@ -214,9 +254,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void loadReport(windowKind);
         void loadAiQuota();
       } catch (err) {
-        if (err instanceof ApiError && err.isAborted) return;
+        if ((err instanceof ApiError && err.isAborted) || signal.aborted) return;
+        if (identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return;
         if (err instanceof ApiError && err.status === 401) {
           setSessionExpired(true);
+        }
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          clearCloudState();
         }
         setCloudError(
           err instanceof Error
@@ -224,16 +268,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             : 'Account data unavailable right now.',
         );
       } finally {
-        setCloudBusy(false);
+        if (identityVersion === cloudIdentityVersionRef.current && identityId === activeUserIdRef.current) {
+          setCloudBusy(false);
+        }
       }
     },
-    [loadAiQuota, loadReport, locale, reportWindow, setLocale],
+    [clearCloudState, loadAiQuota, loadReport, locale, reportWindow, setLocale],
   );
 
   const hydrateForUserOnce = useCallback(
     (userId: string) => {
       if (hydratedUserIdRef.current === userId || hydratingUserIdRef.current === userId) {
         return;
+      }
+      if (activeUserIdRef.current !== userId) {
+        clearCloudState();
+        activeUserIdRef.current = userId;
+        cloudIdentityControllerRef.current = new AbortController();
       }
       hydratingUserIdRef.current = userId;
       void loadCloudData(0, false).finally(() => {
@@ -243,11 +294,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       });
     },
-    [loadCloudData],
+    [clearCloudState, loadCloudData],
   );
 
   useEffect(() => {
-    const clerkConfigured = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
     if (!clerkConfigured) return;
 
     const handleClerkAuth = (event: Event) => {
@@ -257,10 +307,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         displayName?: string;
       } | null>).detail;
       if (!detail?.id) {
-        clearCloudState();
+        if (activeUserIdRef.current !== null) clearCloudState();
+        activeUserIdRef.current = null;
         setUser(null);
         setAuthLoading(false);
         return;
+      }
+      if (activeUserIdRef.current !== detail.id) {
+        clearCloudState();
+        activeUserIdRef.current = detail.id;
+        cloudIdentityControllerRef.current = new AbortController();
       }
       const clerkUser = {
         id: detail.id,
@@ -275,20 +331,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     window.addEventListener('airwise-clerk-auth', handleClerkAuth);
     return () => window.removeEventListener('airwise-clerk-auth', handleClerkAuth);
-  }, [clearCloudState, hydrateForUserOnce]);
+  }, [clearCloudState, hydrateForUserOnce, clerkConfigured]);
 
   useEffect(() => {
+    if (clerkConfigured) return;
     const client = getSupabaseClient();
     if (!client) {
       setAuthLoading(false);
       return;
     }
     let mounted = true;
+    let authEventSeen = false;
     client.auth
       .getSession()
       .then(({ data }) => {
-        if (!mounted) return;
+        if (!mounted || authEventSeen) return;
         const nextUser = data.session?.user ?? null;
+        if (activeUserIdRef.current !== (nextUser?.id ?? null)) {
+          clearCloudState();
+          activeUserIdRef.current = nextUser?.id ?? null;
+          if (nextUser) cloudIdentityControllerRef.current = new AbortController();
+        }
         setUser(nextUser);
         setAuthLoading(false);
         if (nextUser) {
@@ -304,16 +367,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { subscription },
     } = client.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
+      authEventSeen = true;
       if (event === 'PASSWORD_RECOVERY') {
         setRecoveryMode(true);
       }
       const nextUser = session?.user ?? null;
-      setUser((prev) => {
-        if (prev?.id && prev.id !== nextUser?.id) {
+      if (activeUserIdRef.current !== (nextUser?.id ?? null)) {
+        if (activeUserIdRef.current !== null || nextUser !== null) {
           clearCloudState();
         }
-        return nextUser;
-      });
+        activeUserIdRef.current = nextUser?.id ?? null;
+        if (nextUser) cloudIdentityControllerRef.current = new AbortController();
+      }
+      setUser(nextUser);
       if (nextUser) {
         setSessionExpired(false);
         hydrateForUserOnce(nextUser.id);
@@ -329,7 +395,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [clearCloudState, hydrateForUserOnce]);
+  }, [clearCloudState, hydrateForUserOnce, clerkConfigured]);
 
   const switchReportWindow = useCallback(
     async (windowKind: 'weekly' | 'monthly') => {
@@ -510,24 +576,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
-    const clerk = (
-      window as unknown as {
-        Clerk?: { signOut?: (options?: { redirectUrl?: string }) => Promise<unknown> };
-      }
-    ).Clerk;
     const client = getSupabaseClient();
     clearCloudState();
+    activeUserIdRef.current = null;
     setUser(null);
     setRecoveryMode(false);
     setSessionExpired(false);
-    if (clerk?.signOut) {
-      await clerk.signOut({ redirectUrl: '/' });
+    if (clerkConfigured) {
+      await signOutClerkSession();
       return;
     }
     if (client) {
       await client.auth.signOut();
     }
-  }, [clearCloudState]);
+  }, [clearCloudState, clerkConfigured]);
+
+  const deleteAccount = useCallback(async (): Promise<boolean> => {
+    if (!user) return false;
+    const identityId = user.id;
+    const identityVersion = cloudIdentityVersionRef.current;
+    let identityController = cloudIdentityControllerRef.current;
+    if (!identityController || identityController.signal.aborted) {
+      identityController = new AbortController();
+      cloudIdentityControllerRef.current = identityController;
+    }
+    const signal = identityController.signal;
+    setCloudError('');
+    try {
+      const result = await api.me.deleteAccount(signal);
+      if (!result.deleted) {
+        setCloudError('The account deletion service did not confirm deletion. Please try again.');
+        return false;
+      }
+      if (identityVersion === cloudIdentityVersionRef.current && identityId === activeUserIdRef.current) {
+        await signOut();
+      }
+      return true;
+    } catch (err) {
+      if (signal.aborted || identityVersion !== cloudIdentityVersionRef.current || identityId !== activeUserIdRef.current) return false;
+      handleAuthApiFailure(err, 'Account deletion could not be completed. Please try again.');
+      return false;
+    }
+  }, [handleAuthApiFailure, signOut, user]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -563,6 +653,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       saveCloudAirCheck,
       deleteCloudAirCheck,
       clearCloudAirChecks,
+      deleteAccount,
       importLocalChecks,
       saveCloudPlan,
       deleteCloudPlan,
@@ -584,6 +675,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cloudReport,
       reportError,
       deleteCloudAirCheck,
+      deleteAccount,
       deleteCloudPlan,
       displayName,
       historyEnabled,

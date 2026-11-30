@@ -80,12 +80,13 @@ def test_structured_logs_and_errors_redact_canary_secrets_and_pii() -> None:
     canary_lat = 28.613942
     canary_lon = 77.209018
     canary_question = f"My email is {canary_email} and token {canary_secret}"
+    request_id = "308da68fff2a4298983791559315a74d"
 
     with TestClient(app) as client:
         r1 = client.get(
             "/api/v1/air/summary",
             params={"latitude": canary_lat, "longitude": canary_lon},
-            headers={"Authorization": f"Bearer {canary_jwt}"},
+            headers={"Authorization": f"Bearer {canary_jwt}", "X-Request-ID": request_id},
         )
         r2 = client.post(
             "/api/v1/assistant/message",
@@ -103,6 +104,7 @@ def test_structured_logs_and_errors_redact_canary_secrets_and_pii() -> None:
 
     log_output = stream.getvalue()
     assert log_output.strip()
+    assert request_id in log_output
     for line in log_output.strip().splitlines():
         parsed = json.loads(line)
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", parsed["timestamp"])

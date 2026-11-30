@@ -67,9 +67,15 @@ export function validateCoordinatesInput(
   latText: string,
   lonText: string,
 ): { ok: true; latitude: number; longitude: number } | { ok: false; error: string } {
-  const lat = Number(latText.trim());
-  const lon = Number(lonText.trim());
-  if (!latText.trim() || !lonText.trim() || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+  const cleanedLat = latText.trim();
+  const cleanedLon = lonText.trim();
+  const decimalDegree = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+  if (!cleanedLat || !cleanedLon || !decimalDegree.test(cleanedLat) || !decimalDegree.test(cleanedLon)) {
+    return { ok: false, error: 'Enter numeric latitude and longitude values in decimal degrees.' };
+  }
+  const lat = Number(cleanedLat);
+  const lon = Number(cleanedLon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
     return { ok: false, error: 'Enter numeric latitude and longitude values in decimal degrees.' };
   }
   if (lat < -90 || lat > 90) {

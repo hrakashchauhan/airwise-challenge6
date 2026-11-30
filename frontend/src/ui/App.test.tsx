@@ -169,10 +169,16 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     expect(within(resultsList).getByText(/Kochi, Kerala/i)).toBeInTheDocument();
 
     // Test manual custom coordinate lookup and invalid coordinate error
+    await userEvent.click(screen.getByText(/Manual coordinate lookup/, { selector: 'summary' }));
     await userEvent.type(screen.getByLabelText(/Latitude/i), '99');
     await userEvent.type(screen.getByLabelText(/Longitude/i), '75.78');
     await userEvent.click(screen.getByRole('button', { name: 'Load coordinates' }));
     expect(screen.getByRole('alert')).toHaveTextContent(/Latitude must be between -90 and 90/i);
+
+    await userEvent.clear(screen.getByLabelText(/Latitude/i));
+    await userEvent.type(screen.getByLabelText(/Latitude/i), '0x12');
+    await userEvent.click(screen.getByRole('button', { name: 'Load coordinates' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/decimal degrees/i);
 
     await userEvent.clear(screen.getByLabelText(/Latitude/i));
     await userEvent.type(screen.getByLabelText(/Latitude/i), '11.2588');
@@ -439,7 +445,8 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     render(<App />);
     expect(await screen.findByText('AIRWISE API unavailable')).toBeInTheDocument();
     expect(screen.queryByText(/environmental data ready/i)).not.toBeInTheDocument();
-    const alertBanner = await screen.findByRole('alert');
+    const alertBanner = (await screen.findByText(/Unavailable\. Environmental data is unavailable/)).closest('[role="alert"]');
+    expect(alertBanner).not.toBeNull();
     expect(alertBanner).toHaveTextContent(/Environmental data is unavailable; planning guidance is not based on a current local reading\./);
     expect(alertBanner).not.toHaveTextContent(/\.\./);
   });

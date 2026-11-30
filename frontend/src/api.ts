@@ -13,6 +13,7 @@ import type {
   CloudPreferences,
   CloudProfile,
   CloudSavedPlace,
+  CoverageAreaResponse,
   CoverageReportResponse,
   CurrentAirQualityResponse,
   FireHotspotsResponse,
@@ -21,7 +22,9 @@ import type {
   HealthResponse,
   HistoryReport,
   IndoorContextState,
+  MapStationsResponse,
   PlanResponse,
+  PlaceSearchResponse,
   Pollutant,
   PollutantCode,
   SourceStatusItem,
@@ -214,6 +217,12 @@ async function authenticatedRequest<T>(
   timeoutMs: number = API_TIMEOUTS_MS.authenticatedWrite,
   signal?: AbortSignal,
 ): Promise<T> {
+  const abortedError = () => new ApiError('Request cancelled.', {
+    status: 0,
+    code: 'REQUEST_ABORTED',
+    isAborted: true,
+  });
+  if (signal?.aborted) throw abortedError();
   if (!getBase()) {
     throw new ApiError('AIRWISE API base URL is not configured.', {
       status: 0,
@@ -221,6 +230,7 @@ async function authenticatedRequest<T>(
     });
   }
   let token = await getAccessToken();
+  if (signal?.aborted) throw abortedError();
   if (!token) {
     throw new ApiError('Please sign in to access your account history.', {
       status: 401,
@@ -241,9 +251,9 @@ async function authenticatedRequest<T>(
       { timeoutMs, retryOnTransientGet: false, signal },
     );
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401) {
+    if (err instanceof ApiError && err.status === 401 && !signal?.aborted) {
       const refreshed = await refreshAccessToken();
-      if (refreshed) {
+      if (refreshed && !signal?.aborted) {
         token = refreshed;
         return await rawRequest<T>(
           path,
@@ -315,15 +325,54 @@ export const api = {
     rawRequest<{
       sources: SourceStatusItem[];
     }>('/api/v1/source-status', {}, { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal }),
+  mapStations: (options: {
+    bbox: string;
+    zoom: number;
+    limit?: number;
+    provider?: 'cpcb_ogd' | 'openaq_v3';
+    pollutant?: PollutantCode;
+    signal?: AbortSignal;
+  }) => {
+    const params = new URLSearchParams({
+      bbox: options.bbox,
+      zoom: String(options.zoom),
+      limit: String(options.limit ?? 150),
+    });
+    if (options.provider) params.set('provider', options.provider);
+    if (options.pollutant) params.set('pollutant', options.pollutant);
+    return rawRequest<MapStationsResponse>(
+      `/api/v1/map/stations?${params.toString()}`,
+      {},
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal: options.signal },
+    );
+  },
+  coverage: (lat: number, lon: number, signal?: AbortSignal) =>
+    rawRequest<CoverageAreaResponse>(
+      `/api/v1/coverage?latitude=${lat}&longitude=${lon}`,
+      {},
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
+    ),
+  searchPlaces: (query: string, signal?: AbortSignal) =>
+    rawRequest<PlaceSearchResponse>(
+      `/api/v1/places/search?q=${encodeURIComponent(query.trim())}&limit=5`,
+      {},
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
+    ),
+  reversePlace: (lat: number, lon: number, signal?: AbortSignal) =>
+    rawRequest<PlaceSearchResponse>(
+      `/api/v1/places/reverse?latitude=${lat}&longitude=${lon}`,
+      {},
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
+    ),
 
   me: {
     getProfile: (signal?: AbortSignal) =>
       authenticatedRequest<CloudProfile>('/api/v1/me/profile', { method: 'GET' }, API_TIMEOUTS_MS.authenticatedWrite, signal),
-    createProfile: (body: { display_name?: string | null; locale?: 'en' | 'hi'; onboarding_completed?: boolean }) =>
+    createProfile: (body: { display_name?: string | null; locale?: 'en' | 'hi'; onboarding_completed?: boolean }, signal?: AbortSignal) =>
       authenticatedRequest<CloudProfile>('/api/v1/me/profile', {
         method: 'POST',
         body: JSON.stringify(body),
-      }),
+      }, API_TIMEOUTS_MS.authenticatedWrite, signal),
     updateProfile: (body: { display_name?: string | null; locale?: 'en' | 'hi'; onboarding_completed?: boolean }) =>
       authenticatedRequest<CloudProfile>('/api/v1/me/profile', {
         method: 'PATCH',
@@ -377,6 +426,14 @@ export const api = {
       authenticatedRequest<{ deleted: boolean; deleted_count: number }>('/api/v1/me/air-checks', {
         method: 'DELETE',
       }),
+    deleteAccount: (signal?: AbortSignal) =>
+      authenticatedRequest<{
+        deleted: boolean;
+        user_id: string;
+        provider: 'clerk' | 'supabase';
+        deleted_tables: string[];
+        clerk_deleted: boolean;
+      }>('/api/v1/me', { method: 'DELETE' }, API_TIMEOUTS_MS.authenticatedWrite, signal),
     importAirChecks: (items: LocalSavedCheck[]) =>
       authenticatedRequest<{ imported_count: number }>('/api/v1/me/air-checks/import', {
         method: 'POST',

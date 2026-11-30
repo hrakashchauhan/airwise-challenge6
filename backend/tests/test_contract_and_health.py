@@ -61,6 +61,38 @@ def test_source_status_endpoint_sanitized(demo_app) -> None:
     assert "service_role" not in serialized
 
 
+def test_configured_ground_provider_distinguishes_missing_key_from_empty_query() -> None:
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=False,
+        airwise_enable_live_cpcb=True,
+        airwise_enable_openaq=True,
+        openaq_api_key="test-airwise-openaq",
+    )
+    app = create_app(
+        settings,
+        http_transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={"results": []})),
+    )
+    with TestClient(app) as client:
+        before = {source["provider"]: source for source in client.get("/api/v1/source-status").json()["sources"]}
+        assert (before["cpcb_ogd"]["configuration"], before["cpcb_ogd"]["authentication"]) == ("missing", "missing")
+        assert (before["openaq_v3"]["status"], before["openaq_v3"]["authentication"]) == ("loading", "unverified")
+
+        stations = client.get(
+            "/api/v1/map/stations",
+            params={"bbox": "76.8,28.3,77.6,29.0", "zoom": 10, "provider": "openaq_v3"},
+        )
+        assert stations.status_code == 200
+        assert stations.json()["stations"] == []
+
+        checked = client.get("/api/v1/source-status")
+        openaq = next(source for source in checked.json()["sources"] if source["provider"] == "openaq_v3")
+        assert (openaq["status"], openaq["authentication"], openaq["outcome"]) == ("available", "verified", "empty")
+        assert openaq["last_success_at"]
+        assert "test-airwise-openaq" not in checked.text
+
+
 def test_health_readiness_requires_fresh_daily_summary_source() -> None:
     """A map provider alone cannot make Today/Trends appear ready."""
     openaq_locations = {
