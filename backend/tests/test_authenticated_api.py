@@ -40,6 +40,7 @@ class _FakeAuthEnv:
         sub: str = "11111111-1111-1111-1111-111111111111",
         aud: str = "authenticated",
         iss: str | None = None,
+        role: str = "authenticated",
         exp_delta: timedelta = timedelta(minutes=15),
     ) -> str:
         now = datetime.now(timezone.utc)
@@ -48,7 +49,7 @@ class _FakeAuthEnv:
                 "sub": sub,
                 "aud": aud,
                 "iss": iss or self.issuer,
-                "role": "authenticated",
+                "role": role,
                 "exp": now + exp_delta,
             },
             self.private_key,
@@ -102,6 +103,8 @@ def test_me_routes_fail_closed_when_unconfigured_or_unauthenticated() -> None:
         # Wrong audience
         aud_tok = auth_env.make_token(aud="anon")
         assert client.get("/api/v1/me/profile", headers={"Authorization": f"Bearer {aud_tok}"}).status_code == 401
+        elevated_tok = auth_env.make_token(role="service_role")
+        assert client.get("/api/v1/me/profile", headers={"Authorization": f"Bearer {elevated_tok}"}).status_code == 401
         # Forged user_id rejected by extra=forbid
         valid_tok = auth_env.make_token()
         r_forge = client.put(

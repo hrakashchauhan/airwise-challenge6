@@ -158,7 +158,18 @@ class SupabaseJWTVerifier:
         if not isinstance(subject, str) or not subject.strip():
             raise APIError(401, "AUTH_INVALID", "Authentication token missing subject.")
 
-        role = str(claims.get("role") or "authenticated")
+        # The verified JWT is forwarded unchanged to Supabase PostgREST. Its
+        # `role` claim selects the database role, so accepting `service_role`
+        # (or silently defaulting a missing claim) would bypass RLS or make
+        # Clerk-backed persistence depend on an implicit provider default.
+        role = claims.get("role")
+        if role != "authenticated":
+            raise APIError(
+                401,
+                "AUTH_INVALID",
+                "Authentication token must carry the authenticated database role.",
+            )
+
         return AuthenticatedSession(
             user=AuthUser(user_id=subject.strip(), role=role, auth_provider=provider_label),
             access_token=token,

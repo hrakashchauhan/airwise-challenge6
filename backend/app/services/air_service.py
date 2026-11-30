@@ -243,45 +243,48 @@ class AirService:
         if fresh is not None:
             return fresh.value, False, None
 
-        try:
-            provider_latitude, provider_longitude = self._coarse_provider_coordinates(latitude, longitude)
-            dataset = await self._cams_adapter.fetch_dataset(
-                provider_latitude,
-                provider_longitude,
-                request_id=request_id,
-            )
-            await self._cache.set(key, dataset)
-            self._cams_health = AdapterHealth(
-                provider="open_meteo_cams",
-                status="available",
-                last_success_at=dataset.retrieved_at,
-                note="Live CAMS global forecast operational.",
-            )
-            return dataset, False, None
-        except UpstreamAdapterError as exc:
-            stale = await self._cache.get(key, allow_stale=True)
-            if stale is not None:
+        async def load_dataset() -> tuple[ParsedCamsDataset | None, bool, str | None]:
+            try:
+                provider_latitude, provider_longitude = self._coarse_provider_coordinates(latitude, longitude)
+                dataset = await self._cams_adapter.fetch_dataset(
+                    provider_latitude,
+                    provider_longitude,
+                    request_id=request_id,
+                )
+                await self._cache.set(key, dataset)
                 self._cams_health = AdapterHealth(
                     provider="open_meteo_cams",
-                    status="stale",
-                    last_success_at=stale.cached_at,
-                    note=f"Serving stale cached forecast after upstream error ({exc.code}).",
+                    status="available",
+                    last_success_at=dataset.retrieved_at,
+                    note="Live CAMS global forecast operational.",
                 )
-                return stale.value, True, f"Upstream temporary failure ({exc.code})"
+                return dataset, False, None
+            except UpstreamAdapterError as exc:
+                stale = await self._cache.get(key, allow_stale=True)
+                if stale is not None:
+                    self._cams_health = AdapterHealth(
+                        provider="open_meteo_cams",
+                        status="stale",
+                        last_success_at=stale.cached_at,
+                        note=f"Serving stale cached forecast after upstream error ({exc.code}).",
+                    )
+                    return stale.value, True, f"Upstream temporary failure ({exc.code})"
 
-            self._cams_health = AdapterHealth(
-                provider="open_meteo_cams",
-                status="unavailable",
-                last_success_at=self._cams_health.last_success_at,
-                note=f"Upstream unavailable ({exc.code}).",
-            )
-            if self._settings.is_test_error_fallback_allowed():
-                return None, False, f"Upstream unavailable ({exc.code}); serving test-only fixture."
-            raise APIError(
-                503,
-                "SOURCE_UNAVAILABLE",
-                "Verified air-quality source is temporarily unavailable and demo fallback is disabled.",
-            ) from exc
+                self._cams_health = AdapterHealth(
+                    provider="open_meteo_cams",
+                    status="unavailable",
+                    last_success_at=self._cams_health.last_success_at,
+                    note=f"Upstream unavailable ({exc.code}).",
+                )
+                if self._settings.is_test_error_fallback_allowed():
+                    return None, False, f"Upstream unavailable ({exc.code}); serving test-only fixture."
+                raise APIError(
+                    503,
+                    "SOURCE_UNAVAILABLE",
+                    "Verified air-quality source is temporarily unavailable and demo fallback is disabled.",
+                ) from exc
+
+        return await self._cache.run_coalesced(key, load_dataset)
 
     async def _get_cams_summary(
         self,

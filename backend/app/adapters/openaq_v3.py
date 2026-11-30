@@ -212,6 +212,17 @@ class OpenAQv3Adapter:
         self._last_note = note
 
     async def _request_json(self, path: str, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        # Concurrent dashboard/map requests often ask for the same coarse
+        # viewport or location. Share one HTTP read so they do not multiply
+        # provider quota use during a cache miss.
+        params_key = tuple(sorted((str(key), str(value)) for key, value in (params or {}).items()))
+        request_key = f"inflight:openaq:{path}:{params_key!r}"
+        return await self._cache.run_coalesced(
+            request_key,
+            lambda: self._request_json_uncached(path, params=params),
+        )
+
+    async def _request_json_uncached(self, path: str, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.is_configured():
             self._outcome = "disabled"
             raise UpstreamAdapterError("OPENAQ_NOT_CONFIGURED", self._initial_note())
@@ -344,8 +355,7 @@ class OpenAQv3Adapter:
                 + (" Bounded result window reached; geographic coverage may be incomplete." if self._last_bbox_fetch_truncated else "")
             )
             return records, False
-        except UpstreamAdapterError as exc:
-            self._record_failure(exc.code, is_timeout=exc.is_timeout)
+        except UpstreamAdapterError:
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
                 cached_rows, was_truncated = stale.value
@@ -392,8 +402,7 @@ class OpenAQv3Adapter:
                 + (" Bounded result window reached; geographic coverage may be incomplete." if self._last_near_fetch_truncated else "")
             )
             return records, False
-        except UpstreamAdapterError as exc:
-            self._record_failure(exc.code, is_timeout=exc.is_timeout)
+        except UpstreamAdapterError:
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
                 cached_rows, was_truncated = stale.value
@@ -435,8 +444,7 @@ class OpenAQv3Adapter:
 
         try:
             latest_payload = await self._request_json(f"/locations/{location.openaq_location_id}/latest")
-        except UpstreamAdapterError as exc:
-            self._record_failure(exc.code, is_timeout=exc.is_timeout)
+        except UpstreamAdapterError:
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
                 self._result_status = "stale"

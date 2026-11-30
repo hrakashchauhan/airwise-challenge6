@@ -52,6 +52,7 @@ def test_clerk_rs256_jwt_with_text_subject_and_azp_allowlist() -> None:
         {
             "sub": "user_2nK9xClerkTextId",
             "iss": issuer,
+            "role": "authenticated",
             "azp": "https://airwise.app",
             "exp": now + timedelta(minutes=10),
             "nbf": now - timedelta(seconds=5),
@@ -63,6 +64,7 @@ def test_clerk_rs256_jwt_with_text_subject_and_azp_allowlist() -> None:
         {
             "sub": "user_2nK9xClerkTextId",
             "iss": issuer,
+            "role": "authenticated",
             "azp": "https://evil.example",
             "exp": now + timedelta(minutes=10),
         },
@@ -79,6 +81,32 @@ def test_clerk_rs256_jwt_with_text_subject_and_azp_allowlist() -> None:
     with pytest.raises(APIError) as exc_azp:
         verifier.verify_bearer_session(f"Bearer {bad_azp_tok}")
     assert exc_azp.value.status_code == 401
+
+    elevated_tok = jwt.encode(
+        {
+            "sub": "user_2nK9xClerkTextId",
+            "iss": issuer,
+            "role": "service_role",
+            "azp": "https://airwise.app",
+            "exp": now + timedelta(minutes=10),
+        },
+        private_key,
+        algorithm="RS256",
+    )
+    missing_role_tok = jwt.encode(
+        {
+            "sub": "user_2nK9xClerkTextId",
+            "iss": issuer,
+            "azp": "https://airwise.app",
+            "exp": now + timedelta(minutes=10),
+        },
+        private_key,
+        algorithm="RS256",
+    )
+    for unsafe_token in (elevated_tok, missing_role_tok):
+        with pytest.raises(APIError) as exc_role:
+            verifier.verify_bearer_session(f"Bearer {unsafe_token}")
+        assert exc_role.value.status_code == 401
 
 
 def test_clerk_webhook_svix_verification_replay_and_idempotency() -> None:
@@ -196,6 +224,7 @@ def test_saved_places_and_account_delete_with_clerk_text_sub() -> None:
         {
             "sub": "user_2clerkTenantA",
             "iss": issuer,
+            "role": "authenticated",
             "exp": datetime.now(timezone.utc) + timedelta(minutes=10),
         },
         private_key,

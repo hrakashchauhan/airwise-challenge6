@@ -295,7 +295,12 @@ class PlacesGeocoderAdapter:
         matches: list[GeocodedPlace] = []
         for preset in load_city_presets():
             display = f"{preset.city}, {preset.state}, India"
-            if needle in preset.city.lower() or needle in preset.state.lower():
+            # Delhi is commonly searched as "New Delhi". Keep that standard
+            # alias available in offline mode and during Nominatim outages.
+            city_terms = {preset.city.lower()}
+            if preset.city.casefold() == "delhi":
+                city_terms.add("new delhi")
+            if any(needle in term for term in city_terms) or needle in preset.state.lower():
                 matches.append(
                     GeocodedPlace(
                         display_name=display,

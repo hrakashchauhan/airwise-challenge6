@@ -5,6 +5,7 @@ import asyncio
 import math
 import time
 from collections import OrderedDict, deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Generic, Literal, TypeAlias, TypeVar
@@ -126,7 +127,33 @@ class BoundedTTLCache(Generic[T]):
         self._fresh_ttl_seconds = max(1, fresh_ttl_seconds)
         self._stale_ttl_seconds = max(self._fresh_ttl_seconds, stale_ttl_seconds)
         self._entries: OrderedDict[str, tuple[T, datetime]] = OrderedDict()
+        self._inflight: dict[str, asyncio.Task[T]] = {}
         self._lock = asyncio.Lock()
+
+    async def run_coalesced(self, key: str, factory: Callable[[], Awaitable[T]]) -> T:
+        """Share one in-flight load for identical public data requests.
+
+        The shared task is shielded from an individual request cancellation so
+        other waiters can still receive the result and populate the cache.
+        """
+        async with self._lock:
+            task = self._inflight.get(key)
+            if task is None:
+                task = asyncio.create_task(factory())
+                self._inflight[key] = task
+                task.add_done_callback(lambda completed, cache_key=key: self._forget_inflight(cache_key, completed))
+        return await asyncio.shield(task)
+
+    def _forget_inflight(self, key: str, task: asyncio.Task[T]) -> None:
+        if self._inflight.get(key) is task:
+            self._inflight.pop(key, None)
+        # Retrieve exceptions if every waiting request disconnected. Awaiters
+        # still receive the same exception normally.
+        if not task.cancelled():
+            try:
+                task.exception()
+            except BaseException:
+                pass
 
     async def get(self, key: str, *, allow_stale: bool = False) -> CacheLookup[T] | None:
         now = datetime.now(timezone.utc)

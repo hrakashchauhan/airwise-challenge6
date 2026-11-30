@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters.base import BoundedTTLCache
 from app.adapters.data_gov_cpcb import CpcbOgdAdapter
 from app.adapters.nasa_firms import NasaFirmsAdapter
 from app.adapters.open_meteo_cams import OpenMeteoCamsAdapter, UpstreamAdapterError
@@ -17,6 +18,32 @@ from app.adapters.places_geocoder import PlacesGeocoderAdapter
 from app.errors import APIError
 from app.main import create_app
 from tests.conftest import make_test_settings
+
+
+async def test_bounded_cache_coalesces_concurrent_loads_and_shields_shared_task() -> None:
+    cache: BoundedTTLCache[int] = BoundedTTLCache()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def load() -> int:
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return 7
+
+    cancelled_waiter = asyncio.create_task(cache.run_coalesced("same-public-key", load))
+    await started.wait()
+    remaining_waiter = asyncio.create_task(cache.run_coalesced("same-public-key", load))
+    await asyncio.sleep(0)
+    cancelled_waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled_waiter
+    release.set()
+
+    assert await remaining_waiter == 7
+    assert calls == 1
 
 
 def test_production_never_allows_demo_mode_or_demo_source_status() -> None:
@@ -290,6 +317,28 @@ async def test_openaq_near_query_uses_latitude_longitude_and_restores_truncation
     cached_rows, stale = await adapter.fetch_locations_near(latitude=25.61, longitude=85.14, limit=1)
     assert not stale and len(cached_rows) == 1
     assert adapter.last_near_fetch_truncated is True
+    assert len(requests) == 1
+
+
+async def test_openaq_coalesces_identical_concurrent_location_queries() -> None:
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        await asyncio.sleep(0.02)
+        return httpx.Response(200, json={"results": []})
+
+    adapter = OpenAQv3Adapter(
+        enabled=True,
+        api_key="configured-test-key",
+        http_transport=httpx.MockTransport(handler),
+    )
+    results = await asyncio.gather(
+        adapter.fetch_locations_near(latitude=23.03457, longitude=72.53288, limit=5),
+        adapter.fetch_locations_near(latitude=23.03457, longitude=72.53288, limit=5),
+    )
+
+    assert results == [([], False), ([], False)]
     assert len(requests) == 1
 
 
@@ -583,6 +632,16 @@ async def test_nasa_firms_rejects_unsupported_source_and_200_error_text() -> Non
         await rejected_key.fetch_hotspots(bbox=(85.0, 25.5, 85.3, 25.8))
     assert auth_error.value.code == "UPSTREAM_AUTH_ERROR"
     assert rejected_key.health().status == "unavailable"
+
+    offline_geocoder = PlacesGeocoderAdapter(
+        provider="nominatim",
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(503)),
+    )
+    new_delhi = await offline_geocoder.search_places("New Delhi")
+    assert len(new_delhi) == 1
+    assert new_delhi[0].short_name == "Delhi"
+    assert new_delhi[0].provider == "local_index"
+    assert (new_delhi[0].latitude, new_delhi[0].longitude) == (28.6139, 77.209)
 
     # Geocoder short query validation + 1 req/s Nominatim rate limit
     geocoder = PlacesGeocoderAdapter(

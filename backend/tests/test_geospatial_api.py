@@ -212,7 +212,7 @@ def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None
         "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
         "provider": {"name": "AirNow"},
         "isMonitor": True,
-        "datetimeLast": {"utc": "2026-11-30T00:00:00Z"},
+        "datetimeLast": {"utc": CURRENT_OPENAQ_TIMESTAMP},
         "sensors": [{"id": 777, "parameter": {"name": "pm25", "units": "µg/m3"}}],
     }
 
@@ -229,7 +229,7 @@ def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None
             if request.url.path == "/v3/locations/555/latest":
                 return httpx.Response(
                     200,
-                    json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": "2026-11-30T00:00:00Z"}}]},
+                    json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": CURRENT_OPENAQ_TIMESTAMP}}]},
                 )
         return httpx.Response(404, json={"error": "unmocked"})
 
@@ -339,7 +339,7 @@ def test_map_stations_returns_verified_openaq_partial_result_when_cpcb_exceeds_d
         "name": "Verified Delhi monitor",
         "country": {"code": "IN"},
         "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
-        "datetimeLast": {"utc": "2026-11-30T00:00:00Z"},
+        "datetimeLast": {"utc": CURRENT_OPENAQ_TIMESTAMP},
         "sensors": [{"id": 777, "parameter": {"name": "pm25", "units": "µg/m³"}}],
     }
 
@@ -352,7 +352,7 @@ def test_map_stations_returns_verified_openaq_partial_result_when_cpcb_exceeds_d
         if request.url.host == "api.openaq.org" and request.url.path == "/v3/locations/555/latest":
             return httpx.Response(
                 200,
-                json={"results": [{"sensorsId": 777, "value": 42.3, "datetime": {"utc": "2026-11-30T00:00:00Z"}}]},
+                json={"results": [{"sensorsId": 777, "value": 42.3, "datetime": {"utc": CURRENT_OPENAQ_TIMESTAMP}}]},
             )
         return httpx.Response(404, json={"results": []})
 

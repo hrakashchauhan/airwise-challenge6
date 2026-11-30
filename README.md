@@ -16,7 +16,7 @@ The guest preview can be explored without an account. Select an Indian location 
 ## Architecture
 - **GitHub:** [Central source repository and CI](https://github.com/hrakashchauhan/airwise-challenge6) (`main` branch).
 - **Render (Frontend & Backend):** Single Blueprint (`render.yaml`) hosting both `airwise-api` (Python FastAPI) and `airwise-web` (React/Vite static site).
-- **Supabase (`xvwmvolauhtfslylvfmc`):** Authentication (PKCE), PostgreSQL, and RLS-protected persistent user history (`supabase/migrations/20261129000001_identity_history_schema.sql`).
+- **Clerk + Supabase (`xvwmvolauhtfslylvfmc`):** Clerk is the primary sign-in path; Supabase PostgreSQL stores per-user history behind RLS. Apply the baseline, PostGIS/Clerk, and Clerk-persistence migrations before enabling production accounts.
 - **Environmental sources:** CAMS model forecasts, CPCB/data.gov.in, and OpenAQ are separate adapters. NASA FIRMS is contextual satellite information only. None is relabelled as another source or as official CPCB AQI.
 - **Fallback & Safety:** A bounded TTL cache may be served with a stale warning. If a CAMS forecast is unavailable but a nearby verified ground station responds, the daily summary is explicitly returned as a station `observation`, never relabelled as a forecast or area-wide/official AQI; the model time-series endpoint remains unavailable. When no verified response is usable, the API returns an unavailable error and the UI shows no environmental reading; it never substitutes demo data in development or production. Runtime AI explanations are disabled by default (`OPENAI_CHAT_ENABLED=false`) and never receive coordinates, profile data, or PII.
 
