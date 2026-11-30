@@ -22,6 +22,7 @@ def build_source_status_items(
     geocoder_adapter: PlacesGeocoderAdapter,
 ) -> list[SourceStatusItem]:
     """Assemble explicit, honest provider statuses with zero hidden demo defaults in production."""
+    openai_configured = settings.is_openai_configured()
     items: list[SourceStatusItem] = [
         SourceStatusItem(
             provider=cpcb_adapter.provider_name,
@@ -71,11 +72,11 @@ def build_source_status_items(
         ),
         SourceStatusItem(
             provider="openai_responses",
-            status="available" if settings.is_openai_configured() else "disabled",
+            status="loading" if openai_configured else "disabled",
             last_success_at=None,
             note=(
-                f"Configured with model {settings.openai_model} and strict grounded schema validation."
-                if settings.is_openai_configured()
+                "Configured; the credential has not yet been verified by a Responses API request."
+                if openai_configured
                 else "OpenAI assistant disabled; deterministic evidence fallback active."
             ),
         ),
