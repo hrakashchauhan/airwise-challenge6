@@ -136,6 +136,9 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     expect(screen.getByText('OpenAQ v3 ground monitor')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'NASA FIRMS hotspots nearby' })).toBeInTheDocument();
     expect(await screen.findByText(/Thermal detections only; no local pollution causality/i)).toBeInTheDocument();
+    expect(screen.getByText('LOCATION COVERAGE')).toBeInTheDocument();
+    expect(screen.getByText('station catalog records near this point')).toBeInTheDocument();
+    expect(screen.getByText('current ground readings returned')).toBeInTheDocument();
   });
 
   it('handles denied browser geolocation gracefully and preserves manual city selection (LOC-01)', async () => {

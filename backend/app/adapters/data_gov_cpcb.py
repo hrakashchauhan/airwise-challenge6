@@ -262,6 +262,25 @@ class CpcbOgdAdapter:
             self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
             return self._filter_bbox(fresh_hit.value, bbox), False
 
+        records, stale = await self._cache.run_coalesced(
+            f"inflight:{cache_key}",
+            lambda: self._fetch_stations_uncached(
+                cache_key=cache_key,
+                city=city,
+                state=state,
+                limit=limit,
+            ),
+        )
+        return self._filter_bbox(records, bbox), stale
+
+    async def _fetch_stations_uncached(
+        self,
+        *,
+        cache_key: str,
+        city: str | None,
+        state: str | None,
+        limit: int,
+    ) -> tuple[list[CpcbStationRecord], bool]:
         if self._breaker.is_open():
             stale_hit = await self._cache.get(cache_key, allow_stale=True)
             if stale_hit is not None:
@@ -269,7 +288,7 @@ class CpcbOgdAdapter:
                 self._outcome = "stale_cache"
                 self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
                 self._last_note = "Serving cached CPCB OGD snapshot while the upstream circuit is open."
-                return self._filter_bbox(stale_hit.value, bbox), True
+                return stale_hit.value, True
             self._result_status = "unavailable"
             raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "CPCB OGD circuit breaker open; retry shortly.")
 
@@ -287,7 +306,7 @@ class CpcbOgdAdapter:
                 f"Served {len(records)} official CPCB/SPCB stations via data.gov.in OGD."
                 + (" Bounded raw-row window reached; coverage may be incomplete." if truncated else "")
             )
-            return self._filter_bbox(records, bbox), False
+            return records, False
         except (APIError, UpstreamAdapterError) as exc:
             self._breaker.record_failure()
             self._record_failure(exc.code, is_timeout=getattr(exc, "is_timeout", False))
@@ -297,7 +316,7 @@ class CpcbOgdAdapter:
                 self._outcome = "stale_cache"
                 self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
                 self._last_note = "Serving cached CPCB OGD snapshot due to upstream interruption."
-                return self._filter_bbox(stale_hit.value, bbox), True
+                return stale_hit.value, True
             raise
 
     async def find_nearest_stations(
@@ -389,6 +408,9 @@ class CpcbOgdAdapter:
                         self._last_note = "data.gov.in CPCB request timed out."
                         raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
                     except httpx.HTTPError as exc:
+                        if attempt < self._max_retries:
+                            await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
+                            continue
                         self._last_note = "data.gov.in CPCB connection failed."
                         raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
 

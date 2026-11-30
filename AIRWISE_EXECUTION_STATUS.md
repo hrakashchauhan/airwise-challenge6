@@ -1,5 +1,13 @@
 # AIRWISE v7 Execution Status
 
+## Recovery mission continuation — 2026-11-30
+
+- **Live core path:** `/api/v1/health` returned HTTP 200 with `status=ok` and `readiness=ready`. Guest mode remains available. Supabase and JWT settings are present; database access and a signed-in auth flow are only verified on protected requests, and this live check did not use test accounts.
+- **Live sources:** OpenAQ v3 and CAMS forecast returned data. NASA FIRMS authenticated and returned a valid empty result for the tested area. CPCB/data.gov.in reports `network_error`, not credential rejection; a one-row local API request also timed out after 25 seconds, so authentication remains unverified. Open-Meteo weather returned HTTP 429. Nominatim lookup failed upstream; its production user-agent is already correct and local/preset fallback remains enabled. IMD has no active approved adapter. OpenAI is disabled while deterministic explanations remain active.
+- **Fixes in this continuation:** the source-health coverage heading and metric labels now have explicit spacing/layout; CPCB transient connection errors use the configured bounded retries and duplicate identical catalogue reads share one request; duplicate identical weather requests share one in-flight fetch; local geocoder defaults now match the valid deployed AIRWISE identity. Provider errors remain visible as unavailable/rate-limited and are not relabelled as operational.
+- **Verification:** backend suite `84 passed` (one existing Starlette/httpx deprecation warning); frontend suite `51 passed`; TypeScript production build passed. The Vite build still warns that the lazy map chunk exceeds 500 kB; it is non-blocking and does not prevent serving the app.
+- **Release:** code changes are being reviewed and released through the existing `main` branch with Render's `checksPass` auto-deploy. Recheck health, provider status, and the Explore coverage layout after deployment. The provider-side CPCB network error and Open-Meteo 429 cannot be cleared by a code change alone.
+
 ## Recovery integration - 2026-11-30
 
 - **Blueprint correction:** `render.yaml` now enables the primary no-key CAMS forecast adapter (`AIRWISE_ENABLE_CAMS_FORECAST=true`) and pins both services to `autoDeployTrigger: checksPass`. Optional Open-Meteo weather, IMD, OpenAI, and other credentialed/context-only adapters remain opt-in; this avoids presenting unavailable services as active.

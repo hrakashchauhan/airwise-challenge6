@@ -85,7 +85,7 @@ class Settings(BaseSettings):
     map_tile_url: str = Field(default="https://tile.openstreetmap.org/{z}/{x}/{y}.png")
     geocoder_provider: Literal["nominatim", "local_index"] = Field(default="nominatim")
     geocoder_base_url: str = Field(default="https://nominatim.openstreetmap.org")
-    geocoder_user_agent: str = Field(default="AIRWISE-Platform/1.0 (https://airwise.local)")
+    geocoder_user_agent: str = Field(default="AIRWISE/1.0 (https://airwise-web.onrender.com)")
 
     # OpenAI Responses API production configuration (disabled by default until configured)
     openai_api_key: SecretStr | None = Field(default=None)

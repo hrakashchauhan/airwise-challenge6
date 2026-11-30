@@ -154,6 +154,24 @@ class OpenMeteoWeatherAdapter:
         if fresh is not None:
             return fresh.value, False
 
+        return await self._cache.run_coalesced(
+            f"inflight:{key}",
+            lambda: self._fetch_weather_uncached(
+                key=key,
+                latitude=latitude,
+                longitude=longitude,
+                forecast_days=forecast_days,
+            ),
+        )
+
+    async def _fetch_weather_uncached(
+        self,
+        *,
+        key: str,
+        latitude: float,
+        longitude: float,
+        forecast_days: int,
+    ) -> tuple[WeatherContextDataset, bool]:
         if self._breaker.is_open():
             stale = await self._cache.get(key, allow_stale=True)
             if stale is not None:

@@ -6,6 +6,16 @@ Follow these steps **in order**. Never paste secrets, passwords, or API keys int
 
 Use the services already linked to this repository: [`airwise-api`](https://airwise-api-ixcr.onrender.com/api/v1/health) and [`airwise-web`](https://airwise-web.onrender.com). In the [Render Dashboard](https://dashboard.render.com/), open each service's **Environment** page. An existing Blueprint sync ignores variables marked `sync: false`, so it cannot recover a missing value by itself.
 
+### Latest production check — 2026-11-30
+
+- The API health endpoint returns `200`, `status=ok`, and `readiness=ready`. The health response says Supabase and JWT verification are configured, but their connectivity is verified only on protected requests; this check was made in guest mode.
+- OpenAQ v3 and CAMS forecast returned live data. NASA FIRMS authenticated and returned a valid empty result for the tested area; zero detections is not an authentication failure.
+- CPCB/data.gov.in is configured but currently reports `network_error`; it did not reject the credentials. A direct one-row request from the local environment also timed out after 25 seconds, so CPCB authentication is still unverified. Do not rotate the key just because of a timeout. If Render reports the adapter as `disabled`, verify `AIRWISE_ENABLE_LIVE_CPCB=true`, `DATA_GOV_IN_API_KEY`, and `DATA_GOV_IN_RESOURCE_ID` in `airwise-api → Environment`; if it remains `network_error`, check data.gov.in availability/network reachability first.
+- Open-Meteo weather context is enabled under the non-commercial setting but currently returns HTTP 429. No API key is missing; the source is rate-limited upstream. Repeated retries or changing the key will not fix the provider quota. For commercial use, provision a licensed endpoint before enabling this source.
+- Nominatim is configured with the live AIRWISE user-agent in Render. Its latest lookup failed upstream; preset-city and coarse local reverse-geocode fallbacks remain available. Local development now uses the same valid default user-agent.
+- IMD stays disabled because this release has no approved IMD adapter. OpenAI explanations stay disabled; deterministic evidence-based explanations continue to work. Neither is required for guest air-quality summaries and planning.
+- The source-health panel reflects successful retrievals, not whether a key merely exists. Recheck it after using Explore and a place search.
+
 | Service | Environment variables | Value source |
 | --- | --- | --- |
 | `airwise-api` | `OPENAQ_API_KEY`, `DATA_GOV_IN_API_KEY`, `NASA_FIRMS_MAP_KEY` | The matching authorized server credentials. |
@@ -95,7 +105,7 @@ The steps below also cover initial setup for a separate instance.
 
 ## Step 9. Secure API Key Rotation (Compromised Keys)
 - **OpenAI:** `https://platform.openai.com/api-keys` — revoke the old project key pasted in chat; generate a new restricted key only if you want `OPENAI_CHAT_ENABLED=true` on `airwise-api` (with spend limit set at `https://platform.openai.com/usage`). Set `OPENAI_API_KEY` and `OPENAI_MODEL=gpt-4.1-mini` only inside Render `airwise-api → Environment` or local `.env`.
-- **OpenAQ:** `https://explore.openaq.org` — revoke/regenerate the exposed key if needed; keep `AIRWISE_ENABLE_OPENAQ=false` until an OpenAQ adapter is enabled and verified.
+- **OpenAQ:** `https://explore.openaq.org` — the adapter is enabled and currently verified in production. If the key was exposed, revoke/regenerate it in the OpenAQ dashboard, then replace `OPENAQ_API_KEY` in `airwise-api → Environment` and redeploy. Keep it server-side; never add it to a `VITE_*` variable.
 
 ## Step 10. Two-User RLS & Live Production Verification
 1. Create two separate test accounts (`User A` and `User B`) in the deployed app (or Supabase Auth Users dashboard) and confirm both emails.

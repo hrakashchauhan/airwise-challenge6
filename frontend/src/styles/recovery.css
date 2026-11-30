@@ -326,7 +326,10 @@
 .source-health-details dd { margin: .15rem 0 0; font-weight: 600; }
 .source-health-diagnostic { margin: 0; overflow-wrap: anywhere; }
 .source-coverage-strip { margin-top: 1rem; padding-block: .65rem 0; color: var(--color-text-secondary); font-size: .83rem; }
-.source-coverage-metrics { margin: .5rem 0; }
+.source-coverage-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .7rem; }
+.source-coverage-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); gap: .5rem 1.35rem; margin: .65rem 0; }
+.source-coverage-metric { display: flex; align-items: baseline; gap: .4rem; min-width: 0; }
+.source-coverage-metric > span { overflow-wrap: anywhere; }
 .source-health-empty { padding: .8rem 0; color: var(--color-text-secondary); }
 
 /* Shared patterns for planning, trends, learning, saved places, and account journeys. */
@@ -363,6 +366,7 @@
   .mobile-tabbar { padding-inline: .35rem; }
   .mobile-tab[aria-current='page'] { color: var(--color-accent-ink); background: var(--color-accent-subtle); }
   .explore-grid { grid-template-columns: minmax(0, 1fr); }
+  .source-coverage-metrics { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 760px) {

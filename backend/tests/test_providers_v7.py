@@ -196,6 +196,32 @@ async def test_cpcb_ogd_adapter_marks_bounded_raw_window_as_truncated() -> None:
     assert adapter.health().outcome == "data"
 
 
+async def test_cpcb_coalesces_identical_concurrent_catalog_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = CpcbOgdAdapter(enabled=True, api_key="configured-test-key", resource_id="test-resource")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def fake_fetch_from_ogd(**_kwargs: object):
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return [], False
+
+    monkeypatch.setattr(adapter, "_fetch_from_ogd", fake_fetch_from_ogd)
+    first = asyncio.create_task(adapter.fetch_stations(city="New Delhi", state="Delhi", limit=10))
+    second = asyncio.create_task(adapter.fetch_stations(city="New Delhi", state="Delhi", limit=10))
+    await started.wait()
+    await asyncio.sleep(0)
+    release.set()
+
+    results = await asyncio.gather(first, second)
+    assert calls == 1
+    assert results == [([], False), ([], False)]
+    assert adapter.health().outcome == "empty"
+
+
 async def test_openaq_v3_adapter_fetches_locations_detail_and_hours() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers.get("X-API-Key") == "openaq-test-key"
@@ -503,6 +529,32 @@ async def test_cpcb_health_distinguishes_empty_timeout_and_rejected_credentials(
     assert rate_limited.health().outcome == "rate_limited"
 
 
+async def test_cpcb_retries_transient_connection_failures() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ConnectError("temporary upstream connect failure", request=request)
+        return httpx.Response(200, json={"records": []})
+
+    adapter = CpcbOgdAdapter(
+        enabled=True,
+        api_key="configured-test-key",
+        resource_id="test-resource",
+        max_retries=1,
+        retry_base_delay_seconds=0,
+        http_transport=httpx.MockTransport(handler),
+    )
+    records, stale = await adapter.fetch_stations(limit=1)
+
+    assert records == [] and stale is False
+    assert calls == 2
+    assert adapter.health().status == "available"
+    assert adapter.health().outcome == "empty"
+
+
 async def test_firms_valid_empty_csv_is_available_not_an_error() -> None:
     adapter = NasaFirmsAdapter(
         enabled=True,
@@ -597,6 +649,44 @@ async def test_weather_firms_and_geocoder_adapters() -> None:
     assert fires[0].source_kind == "satellite_detection"
     assert fires[0].frp_mw == 14.8
     assert firms.source == "VIIRS_SNPP_NRT"
+
+
+async def test_weather_coalesces_concurrent_requests_for_the_same_location(monkeypatch: pytest.MonkeyPatch) -> None:
+    weather = OpenMeteoWeatherAdapter(enabled=True, non_commercial_confirmed=True)
+    payload = {
+        "latitude": 28.625,
+        "longitude": 77.25,
+        "hourly": {
+            "time": ["2026-11-29T18:00"],
+            "temperature_2m": [18.4],
+            "relative_humidity_2m": [68],
+            "precipitation": [0.0],
+            "wind_speed_10m": [6.5],
+            "wind_direction_10m": [290],
+        },
+    }
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def fake_fetch_remote(**_kwargs: object):
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return weather._parse_payload(payload, latitude=28.61, longitude=77.20)
+
+    monkeypatch.setattr(weather, "_fetch_remote", fake_fetch_remote)
+    first = asyncio.create_task(weather.fetch_weather(latitude=28.61, longitude=77.20))
+    second = asyncio.create_task(weather.fetch_weather(latitude=28.61, longitude=77.20))
+    await started.wait()
+    await asyncio.sleep(0)
+    release.set()
+
+    results = await asyncio.gather(first, second)
+    assert calls == 1
+    assert results[0][0] is results[1][0]
+    assert all(stale is False for _, stale in results)
 
 
 async def test_open_meteo_weather_marks_http_429_as_rate_limited() -> None:

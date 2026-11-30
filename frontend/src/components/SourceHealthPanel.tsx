@@ -176,18 +176,18 @@ export function SourceHealthPanel({
       )}
 
       <div className="source-coverage-strip" aria-live="polite">
-        <div>
+        <div className="source-coverage-heading">
           <span className="eyebrow">LOCATION COVERAGE</span>
           <strong>{locationLabel}</strong>
         </div>
         <div className="source-coverage-metrics">
-          <span>
+          <span className="source-coverage-metric">
             <strong>{coverageLoading ? '…' : coverage ? coverage.nearest_stations_count : '—'}</strong>
-            station catalog records near this point
+            <span>station catalog records near this point</span>
           </span>
-          <span>
+          <span className="source-coverage-metric">
             <strong>{stationReadings === null ? '—' : stationReadings}</strong>
-            current ground readings returned
+            <span>current ground readings returned</span>
           </span>
         </div>
         {(coverageError || coverage?.limitations?.length) && (
