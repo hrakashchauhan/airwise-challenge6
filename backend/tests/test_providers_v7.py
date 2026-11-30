@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.adapters.data_gov_cpcb import CpcbOgdAdapter
 from app.adapters.nasa_firms import NasaFirmsAdapter
-from app.adapters.open_meteo_cams import UpstreamAdapterError
+from app.adapters.open_meteo_cams import OpenMeteoCamsAdapter, UpstreamAdapterError
 from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
 from app.adapters.openaq_v3 import OpenAQv3Adapter
 from app.adapters.places_geocoder import PlacesGeocoderAdapter
@@ -247,6 +248,43 @@ async def test_openaq_v3_adapter_fetches_locations_detail_and_hours() -> None:
     assert series[0].averaging_period == "1h"
 
 
+async def test_openaq_near_query_uses_longitude_latitude_and_restores_truncation_from_cache() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url.params["coordinates"] == "85.14,25.61"
+        return httpx.Response(
+            200,
+            json={
+                "meta": {"found": 2, "limit": 1, "page": 1},
+                "results": [
+                    {
+                        "id": 8118,
+                        "name": "Example monitor",
+                        "country": {"code": "IN"},
+                        "coordinates": {"latitude": 25.61, "longitude": 85.14},
+                        "sensors": [],
+                    }
+                ],
+            },
+        )
+
+    adapter = OpenAQv3Adapter(
+        enabled=True,
+        api_key="test-key",
+        http_transport=httpx.MockTransport(handler),
+    )
+    rows, stale = await adapter.fetch_locations_near(latitude=25.61, longitude=85.14, limit=1)
+    assert not stale and len(rows) == 1
+    assert adapter.last_near_fetch_truncated is True
+
+    cached_rows, stale = await adapter.fetch_locations_near(latitude=25.61, longitude=85.14, limit=1)
+    assert not stale and len(cached_rows) == 1
+    assert adapter.last_near_fetch_truncated is True
+    assert len(requests) == 1
+
+
 async def test_weather_firms_and_geocoder_adapters() -> None:
     # Weather non-commercial guard
     blocked_weather = OpenMeteoWeatherAdapter(enabled=True, non_commercial_confirmed=False)
@@ -274,6 +312,26 @@ async def test_weather_firms_and_geocoder_adapters() -> None:
     assert w_data.source_kind == "weather_context"
     assert w_data.current is not None and w_data.current.wind_speed_10m_kmh in (6.5, 5.2)
 
+    # A configurable URL must stay on the official HTTPS Open-Meteo endpoint.
+    bad_weather_endpoint = OpenMeteoWeatherAdapter(
+        enabled=True,
+        non_commercial_confirmed=True,
+        endpoint_url="http://127.0.0.1/v1/forecast",
+    )
+    with pytest.raises(UpstreamAdapterError) as bad_weather:
+        await bad_weather_endpoint.fetch_weather(latitude=28.61, longitude=77.20)
+    assert bad_weather.value.code == "OPEN_METEO_ENDPOINT_INVALID"
+
+    async with httpx.AsyncClient() as client:
+        bad_cams_endpoint = OpenMeteoCamsAdapter(
+            client=client,
+            logger=logging.getLogger("test"),
+            endpoint_url="https://example.invalid/v1/air-quality",
+        )
+        with pytest.raises(UpstreamAdapterError) as bad_cams:
+            await bad_cams_endpoint.fetch_dataset(28.61, 77.20)
+        assert bad_cams.value.code == "OPEN_METEO_ENDPOINT_INVALID"
+
     # NASA FIRMS CSV parser
     firms_csv = (
         "latitude,longitude,brightness,scan,track,acq_date,acq_time,satellite,instrument,confidence,version,bright_t31,frp,daynight\n"
@@ -282,12 +340,34 @@ async def test_weather_firms_and_geocoder_adapters() -> None:
     firms = NasaFirmsAdapter(
         enabled=True,
         map_key="firms-key",
+        source="VIIRS_SNPP_NRT",
         http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=firms_csv)),
     )
     fires, _ = await firms.fetch_hotspots(bbox=(74.0, 29.0, 77.0, 32.0))
     assert len(fires) == 1
     assert fires[0].source_kind == "satellite_detection"
     assert fires[0].frp_mw == 14.8
+    assert firms.source == "VIIRS_SNPP_NRT"
+
+
+async def test_nasa_firms_rejects_unsupported_source_and_200_error_text() -> None:
+    unsupported = NasaFirmsAdapter(enabled=True, map_key="test-key", source="WORLD")
+    assert unsupported.is_configured() is False
+    with pytest.raises(UpstreamAdapterError) as invalid_source:
+        await unsupported.fetch_hotspots(bbox=(85.0, 25.5, 85.3, 25.8))
+    assert invalid_source.value.code == "NASA_FIRMS_INVALID_SOURCE"
+
+    rejected_key = NasaFirmsAdapter(
+        enabled=True,
+        map_key="test-key",
+        http_transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, text="Invalid MAP_KEY")
+        ),
+    )
+    with pytest.raises(UpstreamAdapterError) as auth_error:
+        await rejected_key.fetch_hotspots(bbox=(85.0, 25.5, 85.3, 25.8))
+    assert auth_error.value.code == "UPSTREAM_AUTH_ERROR"
+    assert rejected_key.health().status == "unavailable"
 
     # Geocoder short query validation + 1 req/s Nominatim rate limit
     geocoder = PlacesGeocoderAdapter(

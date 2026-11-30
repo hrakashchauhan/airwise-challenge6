@@ -22,6 +22,7 @@ from app.logging_utils import emit_event
 
 logger = logging.getLogger("airwise.adapters.openaq_v3")
 OPENAQ_V3_BASE = "https://api.openaq.org/v3"
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 _PARAM_NORMALIZE: dict[str, str] = {
     "pm25": "pm2_5",
@@ -121,8 +122,34 @@ class OpenAQv3Adapter:
         # OpenAQ public API key tier defaults around 60 requests / minute.
         self._budget = GlobalRateBudget(max_calls=55, window_seconds=60.0)
         self._last_success_at: datetime | None = None
+        self._last_bbox_fetch_truncated = False
+        self._last_near_fetch_truncated = False
         self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
         self._last_note: str = self._initial_note()
+
+    @property
+    def last_bbox_fetch_truncated(self) -> bool:
+        """Whether the last bbox query reached its bounded result window."""
+        return self._last_bbox_fetch_truncated
+
+    @property
+    def last_near_fetch_truncated(self) -> bool:
+        """Whether the last nearby query reached its bounded result window."""
+        return self._last_near_fetch_truncated
+
+    @staticmethod
+    def _has_more_results(payload: dict[str, Any], returned_count: int, requested_limit: int) -> bool:
+        meta = payload.get("meta")
+        found = meta.get("found") if isinstance(meta, dict) else None
+        try:
+            found_count = int(found) if found is not None else None
+        except (TypeError, ValueError):
+            found_count = None
+        if found_count is not None:
+            return found_count > returned_count
+        # If an upstream response omits its total, a full page cannot prove that
+        # the geographic result set is complete.
+        return returned_count >= requested_limit
 
     def _initial_note(self) -> str:
         if not self._enabled:
@@ -177,6 +204,18 @@ class OpenAQv3Adapter:
                     self._result_status = "unavailable"
                     self._last_note = "OpenAQ v3 network request failed."
                     raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
+
+                content_length = response.headers.get("Content-Length")
+                if content_length and content_length.isdigit() and int(content_length) > _MAX_RESPONSE_BYTES:
+                    self._breaker.record_failure()
+                    self._result_status = "unavailable"
+                    self._last_note = "OpenAQ v3 response exceeded the configured size limit."
+                    raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
+                if len(response.content) > _MAX_RESPONSE_BYTES:
+                    self._breaker.record_failure()
+                    self._result_status = "unavailable"
+                    self._last_note = "OpenAQ v3 response exceeded the configured size limit."
+                    raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
 
                 if response.status_code in (401, 403):
                     self._breaker.record_failure()
@@ -233,24 +272,34 @@ class OpenAQv3Adapter:
         cache_key = f"openaq:bbox:{round(min_lon,2)}:{round(min_lat,2)}:{round(max_lon,2)}:{round(max_lat,2)}:{limit}"
         fresh = await self._cache.get(cache_key, allow_stale=False)
         if fresh is not None:
-            return fresh.value, False
+            cached_rows, was_truncated = fresh.value
+            self._last_bbox_fetch_truncated = bool(was_truncated)
+            return cached_rows, False
         try:
+            requested_limit = min(max(1, limit), 200)
             payload = await self._request_json(
                 "/locations",
                 params={
                     "bbox": f"{min_lon},{min_lat},{max_lon},{max_lat}",
-                    "limit": min(max(1, limit), 200),
+                    "limit": requested_limit,
                 },
             )
-            records = [r for r in (self._parse_location(item) for item in payload["results"]) if r is not None]
-            await self._cache.set(cache_key, records)
-            self._last_note = f"Fetched {len(records)} OpenAQ v3 locations inside bbox."
+            result_rows = payload["results"]
+            records = [r for r in (self._parse_location(item) for item in result_rows) if r is not None]
+            self._last_bbox_fetch_truncated = self._has_more_results(payload, len(result_rows), requested_limit)
+            await self._cache.set(cache_key, (records, self._last_bbox_fetch_truncated))
+            self._last_note = (
+                f"Fetched {len(records)} OpenAQ v3 locations inside bbox."
+                + (" Bounded result window reached; geographic coverage may be incomplete." if self._last_bbox_fetch_truncated else "")
+            )
             return records, False
         except UpstreamAdapterError:
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                cached_rows, was_truncated = stale.value
+                self._last_bbox_fetch_truncated = bool(was_truncated)
                 self._result_status = "stale"
-                return stale.value, True
+                return cached_rows, True
             raise
 
     async def fetch_locations_near(
@@ -264,25 +313,36 @@ class OpenAQv3Adapter:
         cache_key = f"openaq:near:{round(latitude,2)}:{round(longitude,2)}:{radius_m}:{limit}"
         fresh = await self._cache.get(cache_key, allow_stale=False)
         if fresh is not None:
-            return fresh.value, False
+            cached_rows, was_truncated = fresh.value
+            self._last_near_fetch_truncated = bool(was_truncated)
+            return cached_rows, False
         try:
+            requested_limit = min(max(1, limit), 100)
             payload = await self._request_json(
                 "/locations",
                 params={
-                    "coordinates": f"{round(latitude, 4)},{round(longitude, 4)}",
+                    # OpenAQ's API serializes coordinates as longitude,latitude.
+                    "coordinates": f"{round(longitude, 4)},{round(latitude, 4)}",
                     "radius": min(max(1000, radius_m), 25000),
-                    "limit": min(max(1, limit), 100),
+                    "limit": requested_limit,
                 },
             )
-            records = [r for r in (self._parse_location(item) for item in payload["results"]) if r is not None]
-            await self._cache.set(cache_key, records)
-            self._last_note = f"Fetched {len(records)} nearby OpenAQ v3 stations."
+            result_rows = payload["results"]
+            records = [r for r in (self._parse_location(item) for item in result_rows) if r is not None]
+            self._last_near_fetch_truncated = self._has_more_results(payload, len(result_rows), requested_limit)
+            await self._cache.set(cache_key, (records, self._last_near_fetch_truncated))
+            self._last_note = (
+                f"Fetched {len(records)} nearby OpenAQ v3 stations."
+                + (" Bounded result window reached; geographic coverage may be incomplete." if self._last_near_fetch_truncated else "")
+            )
             return records, False
         except UpstreamAdapterError:
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                cached_rows, was_truncated = stale.value
+                self._last_near_fetch_truncated = bool(was_truncated)
                 self._result_status = "stale"
-                return stale.value, True
+                return cached_rows, True
             raise
 
     async def fetch_location_detail(self, location_id: int) -> OpenAQLocationRecord:

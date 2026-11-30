@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -22,6 +23,26 @@ from app.logging_utils import emit_event
 
 logger = logging.getLogger("airwise.adapters.open_meteo_weather")
 OPEN_METEO_WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+_OPEN_METEO_HOSTS = {"api.open-meteo.com", "customer-api.open-meteo.com"}
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+def _is_allowed_open_meteo_endpoint(endpoint_url: str) -> bool:
+    """Restrict configurable weather endpoint to the official HTTPS API host/path."""
+    try:
+        parsed = urlsplit(endpoint_url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname in _OPEN_METEO_HOSTS
+            and parsed.port is None
+            and parsed.path.rstrip("/") == "/v1/forecast"
+            and not parsed.username
+            and not parsed.password
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -62,6 +83,7 @@ class OpenMeteoWeatherAdapter:
         retry_base_delay_seconds: float = 0.25,
         fresh_ttl_seconds: int = 900,
         stale_ttl_seconds: int = 21600,
+        endpoint_url: str = OPEN_METEO_WEATHER_URL,
         http_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._enabled = enabled
@@ -69,6 +91,7 @@ class OpenMeteoWeatherAdapter:
         self._timeout_seconds = timeout_seconds
         self._max_retries = max_retries
         self._retry_base_delay_seconds = retry_base_delay_seconds
+        self._endpoint_url = (endpoint_url or "").strip()
         self._http_transport = http_transport
         self._cache: BoundedTTLCache[WeatherContextDataset] = BoundedTTLCache(
             max_entries=256,
@@ -105,6 +128,11 @@ class OpenMeteoWeatherAdapter:
     async def fetch_weather(self, *, latitude: float, longitude: float, forecast_days: int = 2) -> tuple[WeatherContextDataset, bool]:
         if not self.is_configured():
             raise UpstreamAdapterError("WEATHER_CONTEXT_DISABLED", self._initial_note())
+        if not _is_allowed_open_meteo_endpoint(self._endpoint_url):
+            raise UpstreamAdapterError(
+                "OPEN_METEO_ENDPOINT_INVALID",
+                "Open-Meteo weather endpoint must use an official HTTPS host and the documented path.",
+            )
 
         key = coarse_cache_key("omw", latitude, longitude, f"d{forecast_days}")
         fresh = await self._cache.get(key, allow_stale=False)
@@ -153,7 +181,7 @@ class OpenMeteoWeatherAdapter:
         async with httpx.AsyncClient(**client_kwargs) as client:
             for attempt in range(self._max_retries + 1):
                 try:
-                    response = await client.get(OPEN_METEO_WEATHER_URL, params=params)
+                    response = await client.get(self._endpoint_url, params=params)
                 except httpx.TimeoutException as exc:
                     if attempt < self._max_retries:
                         await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
@@ -172,6 +200,12 @@ class OpenMeteoWeatherAdapter:
                 if response.status_code >= 400:
                     raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", f"Open-Meteo weather rejected request HTTP {response.status_code}.")
 
+                content_length = response.headers.get("Content-Length")
+                if content_length and content_length.isdigit() and int(content_length) > _MAX_RESPONSE_BYTES:
+                    raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "Open-Meteo weather response exceeded the size limit.")
+                if len(response.content) > _MAX_RESPONSE_BYTES:
+                    raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "Open-Meteo weather response exceeded the size limit.")
+
                 try:
                     payload = response.json()
                 except ValueError as exc:
@@ -182,9 +216,11 @@ class OpenMeteoWeatherAdapter:
         raise UpstreamAdapterError("UPSTREAM_ERROR", "Open-Meteo weather retries exhausted.")
 
     @staticmethod
-    def _parse_payload(payload: dict[str, Any], *, latitude: float, longitude: float) -> WeatherContextDataset:
+    def _parse_payload(payload: Any, *, latitude: float, longitude: float) -> WeatherContextDataset:
+        if not isinstance(payload, dict):
+            raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "Open-Meteo weather payload root must be an object.")
         hourly = payload.get("hourly")
-        if not isinstance(hourly, dict) or not isinstance(hourly.get("time"), list):
+        if not isinstance(hourly, dict) or not isinstance(hourly.get("time"), list) or not hourly.get("time"):
             raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "Open-Meteo weather payload missing hourly array.")
 
         times = hourly["time"]
@@ -221,6 +257,18 @@ class OpenMeteoWeatherAdapter:
 
         if not points:
             raise UpstreamAdapterError("UPSTREAM_EMPTY", "Open-Meteo weather returned zero valid hourly steps.")
+        if not any(
+            value is not None
+            for point in points
+            for value in (
+                point.temperature_2m_c,
+                point.relative_humidity_2m_pct,
+                point.precipitation_mm,
+                point.wind_speed_10m_kmh,
+                point.wind_direction_10m_deg,
+            )
+        ):
+            raise UpstreamAdapterError("UPSTREAM_EMPTY", "Open-Meteo weather returned no valid meteorological values.")
 
         now = datetime.now(timezone.utc)
         current = min(points, key=lambda pt: abs((pt.timestamp - now).total_seconds()))

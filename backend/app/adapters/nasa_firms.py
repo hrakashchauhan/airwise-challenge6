@@ -23,6 +23,20 @@ from app.logging_utils import emit_event
 
 logger = logging.getLogger("airwise.adapters.nasa_firms")
 NASA_FIRMS_AREA_CSV = "https://firms.modaps.eosdis.nasa.gov/api/area/csv"
+NASA_FIRMS_SOURCES = frozenset(
+    {
+        "VIIRS_SNPP_NRT",
+        "VIIRS_NOAA20_NRT",
+        "VIIRS_NOAA21_NRT",
+        "MODIS_NRT",
+        "VIIRS_SNPP_SP",
+        "VIIRS_NOAA20_SP",
+        "VIIRS_NOAA21_SP",
+        "MODIS_SP",
+    }
+)
+_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+_MAX_CSV_ROWS = 10_000
 
 
 @dataclass(frozen=True)
@@ -51,6 +65,7 @@ class NasaFirmsAdapter:
         *,
         enabled: bool,
         map_key: str | None,
+        source: str = "VIIRS_SNPP_NRT",
         timeout_seconds: float = 10.0,
         fresh_ttl_seconds: int = 1800,
         stale_ttl_seconds: int = 21600,
@@ -58,9 +73,11 @@ class NasaFirmsAdapter:
     ) -> None:
         self._enabled = enabled
         self._map_key = (map_key or "").strip() or None
+        normalized_source = (source or "").strip().upper()
+        self._source = normalized_source if normalized_source in NASA_FIRMS_SOURCES else None
         self._timeout_seconds = timeout_seconds
         self._http_transport = http_transport
-        self._cache: BoundedTTLCache[list[FireHotspotRecord]] = BoundedTTLCache(
+        self._cache: BoundedTTLCache[tuple[list[FireHotspotRecord], bool]] = BoundedTTLCache(
             max_entries=128,
             fresh_ttl_seconds=fresh_ttl_seconds,
             stale_ttl_seconds=stale_ttl_seconds,
@@ -68,6 +85,7 @@ class NasaFirmsAdapter:
         self._breaker = ProviderCircuitBreaker(failure_threshold=3, cooldown_seconds=90.0)
         self._budget = GlobalRateBudget(max_calls=20, window_seconds=60.0)
         self._last_success_at: datetime | None = None
+        self._last_fetch_was_truncated = False
         self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
         self._last_note: str = self._initial_note()
 
@@ -76,10 +94,22 @@ class NasaFirmsAdapter:
             return "NASA FIRMS hotspot adapter disabled by configuration."
         if not self._map_key:
             return "NASA_FIRMS_MAP_KEY not configured."
-        return "Configured for NASA FIRMS VIIRS NRT hotspot detections (non-causal context)."
+        if not self._source:
+            return "NASA FIRMS source is unsupported; choose a documented MODIS or VIIRS product."
+        return f"Configured for NASA FIRMS {self._source} hotspot detections (non-causal context)."
+
+    @property
+    def source(self) -> str:
+        """Selected, allowlisted FIRMS product; empty only for invalid config."""
+        return self._source or ""
+
+    @property
+    def last_fetch_was_truncated(self) -> bool:
+        """Whether the last area response exceeded its bounded result window."""
+        return self._last_fetch_was_truncated
 
     def is_configured(self) -> bool:
-        return self._enabled and bool(self._map_key)
+        return self._enabled and bool(self._map_key and self._source)
 
     def health(self) -> AdapterHealth:
         if not self.is_configured():
@@ -98,32 +128,43 @@ class NasaFirmsAdapter:
         *,
         bbox: tuple[float, float, float, float],
         days: int = 1,
-        source: str = "VIIRS_SNPP_NRT",
+        source: str | None = None,
         limit: int = 250,
     ) -> tuple[list[FireHotspotRecord], bool]:
-        if not self.is_configured():
+        if not self._enabled:
+            raise UpstreamAdapterError("NASA_FIRMS_NOT_CONFIGURED", self._initial_note())
+
+        selected_source = (source or self._source or "").strip().upper()
+        if selected_source not in NASA_FIRMS_SOURCES:
+            raise UpstreamAdapterError("NASA_FIRMS_INVALID_SOURCE", "NASA FIRMS source is not an allowlisted product.")
+        if not self._map_key:
             raise UpstreamAdapterError("NASA_FIRMS_NOT_CONFIGURED", self._initial_note())
 
         min_lon, min_lat, max_lon, max_lat = bbox
         clamped_days = min(max(1, days), 5)
-        cache_key = f"firms:{source}:{round(min_lon,2)}:{round(min_lat,2)}:{round(max_lon,2)}:{round(max_lat,2)}:d{clamped_days}"
+        clamped_limit = min(max(1, limit), 250)
+        cache_key = f"firms:{selected_source}:{round(min_lon,2)}:{round(min_lat,2)}:{round(max_lon,2)}:{round(max_lat,2)}:d{clamped_days}"
         fresh = await self._cache.get(cache_key, allow_stale=False)
         if fresh is not None:
-            return fresh.value[:limit], False
+            records, provider_truncated = fresh.value
+            self._last_fetch_was_truncated = provider_truncated or len(records) > clamped_limit
+            return records[:clamped_limit], False
 
         if self._breaker.is_open():
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                records, provider_truncated = stale.value
+                self._last_fetch_was_truncated = provider_truncated or len(records) > clamped_limit
                 self._result_status = "stale"
                 self._last_note = "Serving cached NASA FIRMS hotspot context while the upstream circuit is open."
-                return stale.value[:limit], True
+                return records[:clamped_limit], True
             self._result_status = "unavailable"
             raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "NASA FIRMS circuit breaker open.")
 
         await self._budget.acquire_or_raise(self.provider_name)
         assert self._map_key
         area_expr = f"{round(min_lon, 3)},{round(min_lat, 3)},{round(max_lon, 3)},{round(max_lat, 3)}"
-        url = f"{NASA_FIRMS_AREA_CSV}/{self._map_key}/{source}/{area_expr}/{clamped_days}"
+        url = f"{NASA_FIRMS_AREA_CSV}/{self._map_key}/{selected_source}/{area_expr}/{clamped_days}"
         client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(self._timeout_seconds)}
         if self._http_transport is not None:
             client_kwargs["transport"] = self._http_transport
@@ -146,32 +187,65 @@ class NasaFirmsAdapter:
                 self._last_note = f"NASA FIRMS returned HTTP {response.status_code}."
                 raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
 
-            records = self._parse_csv(response.text)
-            await self._cache.set(cache_key, records)
+            content_length = response.headers.get("Content-Length")
+            if content_length and content_length.isdigit() and int(content_length) > _MAX_RESPONSE_BYTES:
+                self._last_note = "NASA FIRMS response exceeded the configured size limit."
+                raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
+            if len(response.content) > _MAX_RESPONSE_BYTES:
+                self._last_note = "NASA FIRMS response exceeded the configured size limit."
+                raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
+
+            records, provider_truncated = self._parse_csv_bounded(response.text)
+            self._last_fetch_was_truncated = provider_truncated or len(records) > clamped_limit
+            await self._cache.set(cache_key, (records, provider_truncated))
             self._breaker.record_success()
             self._last_success_at = datetime.now(timezone.utc)
             self._result_status = "available"
-            self._last_note = f"Fetched {len(records)} NASA FIRMS satellite hotspot detections."
+            self._last_note = (
+                f"Fetched {len(records)} NASA FIRMS {selected_source} satellite hotspot detections."
+                + (" Bounded result window reached; coverage may be incomplete." if self._last_fetch_was_truncated else "")
+            )
             emit_event(logger, logging.INFO, "source_fetch_succeeded", dependency=self.provider_name, status_code=200)
-            return records[:limit], False
+            return records[:clamped_limit], False
         except UpstreamAdapterError:
             self._breaker.record_failure()
             self._result_status = "unavailable"
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                records, provider_truncated = stale.value
+                self._last_fetch_was_truncated = provider_truncated or len(records) > clamped_limit
                 self._result_status = "stale"
                 self._last_note = "Serving cached NASA FIRMS hotspot context after upstream interruption."
-                return stale.value[:limit], True
+                return records[:clamped_limit], True
             raise
 
     @staticmethod
     def _parse_csv(csv_text: str) -> list[FireHotspotRecord]:
-        stripped = (csv_text or "").strip()
-        if not stripped or "invalid" in stripped[:80].lower():
-            return []
+        records, _ = NasaFirmsAdapter._parse_csv_bounded(csv_text)
+        return records
+
+    @staticmethod
+    def _parse_csv_bounded(csv_text: str) -> tuple[list[FireHotspotRecord], bool]:
+        stripped = (csv_text or "").lstrip("\ufeff").strip()
+        if not stripped:
+            raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "NASA FIRMS returned an empty CSV response.")
         reader = csv.DictReader(io.StringIO(stripped))
+        required_headers = {"latitude", "longitude", "acq_date", "acq_time", "satellite", "instrument"}
+        reader.fieldnames = [str(header or "").strip().lower() for header in (reader.fieldnames or [])]
+        headers = set(reader.fieldnames)
+        if not required_headers.issubset(headers):
+            lowered = stripped[:256].lower()
+            if "invalid" in lowered or "map_key" in lowered or "map key" in lowered:
+                raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", "NASA FIRMS rejected MAP_KEY.")
+            raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "NASA FIRMS CSV is missing required detection columns.")
         out: list[FireHotspotRecord] = []
+        rows_seen = 0
+        truncated = False
         for idx, row in enumerate(reader):
+            if idx >= _MAX_CSV_ROWS:
+                truncated = True
+                break
+            rows_seen += 1
             try:
                 lat = float(row.get("latitude", ""))
                 lon = float(row.get("longitude", ""))
@@ -181,7 +255,10 @@ class NasaFirmsAdapter:
                 continue
 
             acq_date = (row.get("acq_date") or "").strip()
-            acq_time = (row.get("acq_time") or "0000").strip().zfill(4)
+            raw_acq_time = (row.get("acq_time") or "").strip()
+            if not raw_acq_time.isdigit() or len(raw_acq_time) > 4:
+                continue
+            acq_time = raw_acq_time.zfill(4)
             try:
                 dt = datetime.strptime(f"{acq_date} {acq_time}", "%Y-%m-%d %H%M").replace(tzinfo=timezone.utc)
             except ValueError:
@@ -197,9 +274,9 @@ class NasaFirmsAdapter:
                 except ValueError:
                     pass
 
-            sat = (row.get("satellite") or "VIIRS").strip()
-            inst = (row.get("instrument") or "VIIRS").strip()
-            conf = (row.get("confidence") or "nominal").strip()
+            sat = (row.get("satellite") or "").strip() or "unreported"
+            inst = (row.get("instrument") or "").strip() or "unreported"
+            conf = (row.get("confidence") or "").strip() or "unreported"
             dn = (row.get("daynight") or "").strip() or None
             out.append(
                 FireHotspotRecord(
@@ -214,7 +291,9 @@ class NasaFirmsAdapter:
                     daynight=dn,
                     source_kind="satellite_detection",
                     freshness=evaluate_freshness(dt, fresh_max_minutes=360, stale_max_minutes=2880),
-                    attribution="NASA FIRMS NRT (satellite thermal hotspot detection only; not air-pollution causality)",
+                    attribution="NASA FIRMS satellite thermal detection only; not air-pollution causality",
                 )
             )
-        return out
+        if rows_seen and not out:
+            raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "NASA FIRMS CSV contained no valid detection rows.")
+        return out, truncated
