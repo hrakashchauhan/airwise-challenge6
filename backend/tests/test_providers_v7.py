@@ -1,6 +1,7 @@
 """Tests for AIRWISE v7 environmental adapters and strict NO_DEMO_POLICY enforcement."""
 from __future__ import annotations
 
+import asyncio
 import json
 import httpx
 import pytest
@@ -95,6 +96,73 @@ async def test_cpcb_ogd_adapter_groups_rows_converts_ist_and_flags_anomalies() -
     assert st.readings["pm2_5"].unit == "µg/m³"
     assert st.readings["co"].anomaly_flag is True
     assert st.observed_at is not None and st.observed_at.hour == 21  # 02:30 IST == 21:00 UTC prev day
+
+
+async def test_cpcb_ogd_adapter_paginates_before_local_bbox_filtering() -> None:
+    """A station catalogue must not be silently limited to offset zero."""
+    offsets: list[int] = []
+    row = {
+        "station": "Paged Station, Delhi - CPCB",
+        "city": "Delhi",
+        "state": "Delhi",
+        "latitude": "28.6286",
+        "longitude": "77.2410",
+        "pollutant_id": "PM2.5",
+        "pollutant_avg": "95",
+        "last_update": "30-11-2026 02:30:00",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        offsets.append(offset)
+        rows = [{**row} for _ in range(250)] if offset == 0 else [{**row}]
+        return httpx.Response(200, json={"records": rows})
+
+    adapter = CpcbOgdAdapter(
+        enabled=True,
+        api_key="test-key",
+        resource_id="resource-id",
+        http_transport=httpx.MockTransport(handler),
+    )
+    stations, stale = await adapter.fetch_stations(limit=100)
+
+    assert stale is False
+    assert offsets == [0, 250]
+    assert len(stations) == 1
+    assert stations[0].station_name.startswith("Paged Station")
+
+
+async def test_cpcb_ogd_adapter_marks_bounded_raw_window_as_truncated() -> None:
+    """Consumers must disclose when pagination stops at the protective raw-row cap."""
+    offsets: list[int] = []
+    row = {
+        "station": "Capped Station, Delhi - CPCB",
+        "city": "Delhi",
+        "state": "Delhi",
+        "latitude": "28.6286",
+        "longitude": "77.2410",
+        "pollutant_id": "PM2.5",
+        "pollutant_avg": "95",
+        "last_update": "30-11-2026 02:30:00",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        offsets.append(int(request.url.params["offset"]))
+        return httpx.Response(200, json={"records": [{**row} for _ in range(250)]})
+
+    adapter = CpcbOgdAdapter(
+        enabled=True,
+        api_key="test-key",
+        resource_id="resource-id",
+        http_transport=httpx.MockTransport(handler),
+    )
+    stations, stale = await adapter.fetch_stations(limit=1)
+
+    assert stale is False
+    assert len(stations) == 1
+    assert offsets == [0, 250]
+    assert adapter.last_fetch_was_truncated is True
+    assert "coverage may be incomplete" in adapter.health().note
 
 
 async def test_openaq_v3_adapter_fetches_locations_detail_and_hours() -> None:
@@ -241,3 +309,84 @@ async def test_weather_firms_and_geocoder_adapters() -> None:
     with pytest.raises(APIError) as exc_rate:
         await geocoder.search_places("Trivandrum")
     assert exc_rate.value.status_code == 429
+
+
+async def test_configured_provider_failure_is_not_reported_as_loading() -> None:
+    """A configured provider becomes unavailable after its first real failure.
+
+    This prevents deployment/configuration state from being mistaken for a
+    verified upstream response in `/source-status` or `/health`.
+    """
+    failing_transport = httpx.MockTransport(lambda _r: httpx.Response(503, json={"results": []}))
+
+    cpcb = CpcbOgdAdapter(
+        enabled=True,
+        api_key="test-key",
+        resource_id="resource-id",
+        max_retries=0,
+        http_transport=failing_transport,
+    )
+    with pytest.raises(UpstreamAdapterError):
+        await cpcb.fetch_stations(limit=1)
+    assert cpcb.health().status == "unavailable"
+
+    openaq = OpenAQv3Adapter(
+        enabled=True,
+        api_key="test-key",
+        max_retries=0,
+        http_transport=failing_transport,
+    )
+    with pytest.raises(UpstreamAdapterError):
+        await openaq.fetch_locations_near(latitude=28.61, longitude=77.20, limit=1)
+    assert openaq.health().status == "unavailable"
+
+    weather = OpenMeteoWeatherAdapter(
+        enabled=True,
+        non_commercial_confirmed=True,
+        max_retries=0,
+        http_transport=failing_transport,
+    )
+    with pytest.raises(UpstreamAdapterError):
+        await weather.fetch_weather(latitude=28.61, longitude=77.20)
+    assert weather.health().status == "unavailable"
+
+    firms = NasaFirmsAdapter(
+        enabled=True,
+        map_key="test-key",
+        http_transport=failing_transport,
+    )
+    with pytest.raises(UpstreamAdapterError):
+        await firms.fetch_hotspots(bbox=(76.8, 28.4, 77.3, 28.9))
+    assert firms.health().status == "unavailable"
+
+
+async def test_nasa_firms_serves_stale_cache_after_network_interruption() -> None:
+    """A raw transport failure must use the same stale-cache path as HTTP errors."""
+    firms_csv = (
+        "latitude,longitude,acq_date,acq_time,satellite,instrument,confidence,frp,daynight\n"
+        "30.912,75.854,2026-11-29,0815,N,VIIRS,high,14.8,D\n"
+    )
+    calls = 0
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, text=firms_csv)
+        raise httpx.ConnectError("network interrupted", request=request)
+
+    firms = NasaFirmsAdapter(
+        enabled=True,
+        map_key="test-key",
+        fresh_ttl_seconds=1,
+        stale_ttl_seconds=30,
+        http_transport=httpx.MockTransport(transport_handler),
+    )
+    bbox = (74.0, 29.0, 77.0, 32.0)
+    initial, stale = await firms.fetch_hotspots(bbox=bbox)
+    assert len(initial) == 1 and stale is False
+
+    await asyncio.sleep(1.05)
+    cached, stale = await firms.fetch_hotspots(bbox=bbox)
+    assert len(cached) == 1 and stale is True
+    assert firms.health().status == "stale"

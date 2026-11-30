@@ -8,7 +8,14 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { api, ApiError, demoPlan, demoSummary, isLiveConfigured, toPlanBody } from '../api';
+import {
+  api,
+  ApiError,
+  generalPreparednessPlan,
+  isLiveConfigured,
+  toPlanBody,
+  unavailableSummary,
+} from '../api';
 import {
   clearRecentLocations,
   isWelcomeDismissed,
@@ -84,7 +91,6 @@ function getInitialCity(): City {
 
 type AirContextValue = {
   city: City;
-  mode: 'live' | 'demo';
   liveConfigured: boolean;
   isOffline: boolean;
   welcomeVisible: boolean;
@@ -109,7 +115,6 @@ type AirContextValue = {
   localSavedChecks: LocalSavedCheck[];
   recentLocations: City[];
   devicePlaces: DeviceSavedPlace[];
-  setMode: (next: 'live' | 'demo') => void;
   selectCity: (next: City, options?: { announce?: boolean }) => void;
   requestBrowserLocation: () => void;
   dismissWelcome: () => void;
@@ -148,18 +153,17 @@ export function AirProvider({ children }: { children: ReactNode }) {
 
   const liveConfigured = isLiveConfigured();
   const [city, setCity] = useState<City>(() => getInitialCity());
-  const [mode, setMode] = useState<'live' | 'demo'>(() => (liveConfigured ? 'live' : 'demo'));
   const [isOffline, setIsOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine === false : false,
   );
   const [welcomeVisible, setWelcomeVisible] = useState<boolean>(() => !isWelcomeDismissed());
 
   const [summary, setSummary] = useState<AirSummary>(() =>
-    demoSummary(city.city, city.latitude, city.longitude),
+    unavailableSummary(city.city, city.latitude, city.longitude),
   );
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
   const [forecastHours, setForecastHours] = useState<24 | 48 | 72>(24);
-  const [plan, setPlan] = useState<PlanResponse>(() => demoPlan());
+  const [plan, setPlan] = useState<PlanResponse>(() => generalPreparednessPlan());
   const [sources, setSources] = useState<SourceStatusItem[]>([]);
   const [sourceNote, setSourceNote] = useState('');
   const [serviceStatus, setServiceStatus] = useState<string>(() =>
@@ -273,35 +277,71 @@ export function AirProvider({ children }: { children: ReactNode }) {
 
   // Track active AbortController to prevent out-of-order responses overwriting newer selections
   const activeFetchController = useRef<AbortController | null>(null);
+  // Health and source checks run at startup and again after a real provider request.
+  // Keep an older startup response from overwriting the newer verified status.
+  const healthSourceCheckSequence = useRef(0);
 
   const checkHealthAndSources = useCallback(() => {
-    if (!isLiveConfigured()) return;
+    const sequence = ++healthSourceCheckSequence.current;
+    if (!isLiveConfigured()) {
+      setServiceStatus('AIRWISE API is not configured.');
+      setSourceNote('No environmental data request can be made until an API base URL is configured.');
+      return;
+    }
     setServiceStatus('Checking AIRWISE API…');
     api
       .health()
       .then((r) => {
+        if (sequence !== healthSourceCheckSequence.current) return;
         if (r && r.status === 'ok' && r.api_version) {
-          setServiceStatus(`API connected · v${r.api_version}`);
+          setServiceStatus(
+            `API process healthy - daily forecast ${r.readiness === 'ready' ? 'ready' : 'degraded'} (v${r.api_version}). Ground-station status is shown separately.`,
+          );
         } else {
           setServiceStatus('AIRWISE API unavailable');
         }
       })
-      .catch(() => setServiceStatus('AIRWISE API unavailable'));
+      .catch(() => {
+        if (sequence === healthSourceCheckSequence.current) {
+          setServiceStatus('AIRWISE API unavailable');
+        }
+      });
 
     api
       .sources()
       .then((r) => {
+        if (sequence !== healthSourceCheckSequence.current) return;
         setSources(r.sources);
-        const enabled = r.sources.filter(
+        // Source-status also contains optional geocoding and assistant
+        // integrations. Do not count those as environmental evidence in the
+        // status copy shown to people making an air-quality decision.
+        const environmentalProviders = new Set([
+          'cpcb_ogd',
+          'openaq_v3',
+          'open_meteo_cams',
+          'open_meteo_weather',
+          'nasa_firms',
+        ]);
+        const environmentalSources = r.sources.filter((source) =>
+          environmentalProviders.has(source.provider),
+        );
+        const enabled = environmentalSources.filter(
           (s) => s.status === 'available' || s.status === 'stale',
         );
+        const awaiting = environmentalSources.filter((s) => s.status === 'loading');
         setSourceNote(
           enabled.length
-            ? `${enabled.length} environmental source${enabled.length === 1 ? '' : 's'} active.`
-            : 'No live environmental source is currently enabled.',
+            ? `${enabled.length} environmental source${enabled.length === 1 ? '' : 's'} have verified responses in this process.`
+            : awaiting.length
+              ? `${awaiting.length} environmental source${awaiting.length === 1 ? '' : 's'} configured; awaiting a verified response.`
+              : 'No verified environmental source is currently available.',
         );
       })
-      .catch(() => setSourceNote('Source status is unavailable.'));
+      .catch(() => {
+        if (sequence === healthSourceCheckSequence.current) {
+          setSourceNote('Source status is unavailable.');
+        }
+      });
   }, []);
 
   useEffect(() => {
@@ -309,7 +349,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
   }, [checkHealthAndSources]);
 
   const loadEnvironmentalContext = useCallback(
-    async (targetCity: City, targetMode: 'live' | 'demo', hours: 24 | 48 | 72) => {
+    async (targetCity: City, hours: 24 | 48 | 72) => {
       activeFetchController.current?.abort();
       const controller = new AbortController();
       activeFetchController.current = controller;
@@ -317,12 +357,31 @@ export function AirProvider({ children }: { children: ReactNode }) {
       setBusy(true);
       setError('');
 
-      if (targetMode === 'demo' || !isLiveConfigured()) {
-        const fixture = demoSummary(targetCity.city, targetCity.latitude, targetCity.longitude);
-        setSummary(fixture);
+      const latestInputs = planInputsRef.current;
+      const localPreparednessPlan = () =>
+        generalPreparednessPlan(
+          latestInputs.persona,
+          latestInputs.budget,
+          latestInputs.routines,
+          latestInputs.indoor,
+          { goals: latestInputs.goals, timeOfDay: latestInputs.timeOfDay },
+        );
+
+      if (!isLiveConfigured()) {
+        setSummary(
+          unavailableSummary(
+            targetCity.city,
+            targetCity.latitude,
+            targetCity.longitude,
+            'AIRWISE API base URL is not configured, so no environmental data request was made.',
+          ),
+        );
         setForecast(null);
-        setPlan(demoPlan());
-        setSourceNote('Demo mode active. No live source connection is used.');
+        setPlan(localPreparednessPlan());
+        setSourceNote('No environmental data request can be made until an API base URL is configured.');
+        // The shell already presents this as an explicit configuration notice.
+        // Keeping it out of the error channel avoids reporting a known disabled
+        // integration as a transient product failure.
         setBusy(false);
         return;
       }
@@ -335,8 +394,11 @@ export function AirProvider({ children }: { children: ReactNode }) {
         );
         if (controller.signal.aborted) return;
         setSummary(summaryData);
+        // The summary request may be the first verified provider request in
+        // this process. Refresh health/source state after it so "loading" is
+        // not left visible once an actual observation or forecast arrived.
+        checkHealthAndSources();
 
-        const latestInputs = planInputsRef.current;
         const [forecastResult, planResult] = await Promise.allSettled([
           api.forecast(targetCity.latitude, targetCity.longitude, hours, controller.signal),
           api.plan(
@@ -366,21 +428,41 @@ export function AirProvider({ children }: { children: ReactNode }) {
         if (planResult.status === 'fulfilled') {
           setPlan(planResult.value);
         } else {
-          setPlan(demoPlan('unknown'));
-          setError('Air data loaded, but the plan service is unavailable. Showing general preparedness.');
+          setPlan(localPreparednessPlan());
+          setError('Air data loaded, but the plan service is unavailable. General preparedness is not based on a current local reading.');
         }
       } catch (err) {
         if (controller.signal.aborted || (err instanceof ApiError && err.isAborted)) {
           return;
         }
-        setSummary(demoSummary(targetCity.city, targetCity.latitude, targetCity.longitude));
+        const unavailable = unavailableSummary(
+          targetCity.city,
+          targetCity.latitude,
+          targetCity.longitude,
+        );
+        setSummary(unavailable);
         setForecast(null);
-        setPlan(demoPlan());
         const baseMessage =
           err instanceof Error && err.message.trim()
             ? err.message.trim().replace(/\.+$/, '')
             : 'AIRWISE service is unavailable';
-        setError(`${baseMessage}. Showing the labelled demo state.`);
+        try {
+          const deterministicPlan = await api.plan(
+            toPlanBody(
+              latestInputs.persona,
+              latestInputs.budget,
+              latestInputs.routines,
+              unavailable,
+              latestInputs.indoor,
+              { goals: latestInputs.goals, timeOfDay: latestInputs.timeOfDay },
+            ),
+            controller.signal,
+          );
+          if (!controller.signal.aborted) setPlan(deterministicPlan);
+        } catch {
+          if (!controller.signal.aborted) setPlan(localPreparednessPlan());
+        }
+        setError(`${baseMessage}. Environmental data is unavailable; planning guidance is not based on a current local reading.`);
         setSourceNote('Live data could not be loaded.');
       } finally {
         if (activeFetchController.current === controller) {
@@ -388,25 +470,27 @@ export function AirProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [budget, goals, indoor, persona, routines, timeOfDay],
+    [budget, checkHealthAndSources, goals, indoor, persona, routines, timeOfDay],
   );
 
-  // Trigger initial & city/mode/hours load
+  // Trigger initial and location/hour changes. A failed environmental request
+  // becomes an explicit unavailable state, never a synthetic demo result.
   useEffect(() => {
-    void loadEnvironmentalContext(city, mode, forecastHours);
+    void loadEnvironmentalContext(city, forecastHours);
     return () => {
       activeFetchController.current?.abort();
     };
-  }, [city, mode, forecastHours]);
+  }, [city, forecastHours]);
 
-  // Recompute deterministic plan when planning inputs change in live mode (debounced)
+  // Recompute deterministic planning inputs (debounced).
   const isFirstPlanRender = useRef(true);
   useEffect(() => {
     if (isFirstPlanRender.current) {
       isFirstPlanRender.current = false;
       return;
     }
-    if (!isLiveConfigured() || mode !== 'live' || summary.record_type === 'demo') {
+    if (!isLiveConfigured()) {
+      setPlan(generalPreparednessPlan(persona, budget, routines, indoor, { goals, timeOfDay }));
       return;
     }
     const controller = new AbortController();
@@ -425,7 +509,9 @@ export function AirProvider({ children }: { children: ReactNode }) {
           }
         })
         .catch(() => {
-          // Keep existing plan if transient recompute fails
+          if (!controller.signal.aborted) {
+            setPlan(generalPreparednessPlan(persona, budget, routines, indoor, { goals, timeOfDay }));
+          }
         });
     }, 220);
 
@@ -522,6 +608,10 @@ export function AirProvider({ children }: { children: ReactNode }) {
   );
 
   const saveCurrentAirCheck = useCallback(async () => {
+    if (summary.quality_status === 'unavailable' || summary.record_type === 'unknown') {
+      setAnnouncement('No verified environmental reading is available to save. You can still save a general daily plan.');
+      return;
+    }
     if (user) {
       const ok = await saveCloudAirCheck(city, summary);
       if (ok) {
@@ -535,7 +625,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
         `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       city: city.city,
       savedAt: new Date().toISOString(),
-      mode,
+      mode: 'live',
       actions: [...doneActionIds],
     };
     const next = [item, ...localSavedChecks].slice(0, 50);
@@ -546,7 +636,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
     }
     setLocalSavedChecks(next);
     setAnnouncement(`Air check for ${city.city} saved on this device.`);
-  }, [city, doneActionIds, localSavedChecks, mode, saveCloudAirCheck, summary, user]);
+  }, [city, doneActionIds, localSavedChecks, saveCloudAirCheck, summary, user]);
 
   const saveCurrentDailyPlan = useCallback(async () => {
     if (!user) {
@@ -680,13 +770,12 @@ export function AirProvider({ children }: { children: ReactNode }) {
   const refreshAll = useCallback(() => {
     setAnnouncement(`Refreshing air context for ${city.city}.`);
     checkHealthAndSources();
-    void loadEnvironmentalContext(city, mode, forecastHours);
-  }, [checkHealthAndSources, city, forecastHours, loadEnvironmentalContext, mode]);
+    void loadEnvironmentalContext(city, forecastHours);
+  }, [checkHealthAndSources, city, forecastHours, loadEnvironmentalContext]);
 
   const value = useMemo<AirContextValue>(
     () => ({
       city,
-      mode,
       liveConfigured,
       isOffline,
       welcomeVisible,
@@ -711,7 +800,6 @@ export function AirProvider({ children }: { children: ReactNode }) {
       localSavedChecks,
       recentLocations,
       devicePlaces,
-      setMode,
       selectCity,
       requestBrowserLocation,
       dismissWelcome,
@@ -756,7 +844,6 @@ export function AirProvider({ children }: { children: ReactNode }) {
       liveConfigured,
       localSavedChecks,
       markActionNotFeasible,
-      mode,
       notFeasibleReasons,
       persona,
       plan,

@@ -19,15 +19,123 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY', '');
   });
 
-  it('renders welcome banner and explicitly labelled demo Today view without fabricated readings', async () => {
+  it('renders welcome banner and an explicit unavailable Today view without fabricated readings', async () => {
     render(<App />);
     expect(
       screen.getByText(/Your day, understood—with clarity you can trust/i),
     ).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Delhi' })).toBeInTheDocument();
-    expect((await screen.findAllByText('DEMO — NOT LIVE DATA')).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('No measurements in demo mode').length).toBeGreaterThan(0);
+    expect(screen.getByText('Environmental API not configured')).toBeInTheDocument();
+    expect((await screen.findAllByText('No current environmental reading')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/DEMO.*NOT LIVE DATA/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Save this air check/i })).toBeDisabled();
     expect(screen.getByRole('heading', { name: 'Your next actions' })).toBeInTheDocument();
+  });
+
+  it('opens the curated Local Learning library and persists device-only review progress', async () => {
+    render(<App />);
+    await userEvent.click(desktopNav().getByRole('link', { name: 'Local Learning' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Local Learning' })).toBeInTheDocument();
+    expect(screen.getByText(/not restored historical learning content/i)).toBeInTheDocument();
+    const review = screen.getByRole('checkbox', { name: /Mark E001 as reviewed/i });
+    await userEvent.click(review);
+    expect(review).toBeChecked();
+    expect(localStorage.getItem('airwise-learning-progress-v1')).toContain('E001');
+  });
+
+  it('ignores malformed Local Learning storage keys that are not catalog evidence', async () => {
+    localStorage.setItem('airwise-learning-progress-v1', JSON.stringify(['constructor', 'E001']));
+    render(<App />);
+    await userEvent.click(desktopNav().getByRole('link', { name: 'Local Learning' }));
+
+    expect(await screen.findByText(/1 of .* reviewed/i)).toBeInTheDocument();
+  });
+
+  it('renders reported OpenAQ concentrations and non-causal FIRMS context in Explore', async () => {
+    vi.stubEnv('VITE_DATA_MODE', 'live');
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/health')) {
+          return new Response(JSON.stringify({
+            status: 'ok', api_version: '1.0.0', liveness: 'healthy', readiness: 'degraded',
+            dependencies: {
+              database: { status: 'not_configured', note: 'Guest mode' },
+              authentication: { status: 'not_configured', note: 'Guest mode' },
+              providers: { status: 'healthy', note: 'OpenAQ verified' },
+            },
+          }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/source-status')) {
+          return new Response(JSON.stringify({
+            sources: [
+              { provider: 'openaq_v3', status: 'available', last_success_at: '2026-11-30T10:00:00Z', note: 'Verified' },
+              { provider: 'open_meteo_cams', status: 'disabled', last_success_at: null, note: 'Disabled' },
+            ],
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/air/summary')) {
+          return new Response(JSON.stringify({
+            location: { latitude: 28.6139, longitude: 77.209, display_name: 'Delhi' },
+            record_type: 'observation',
+            source: { provider: 'openaq_v3', source_name: 'OpenAQ contributor', data_kind: 'station_observation' },
+            retrieved_at: '2026-11-30T10:00:00Z', valid_time: '2026-11-30T09:00:00Z',
+            pollutants: [{ pollutant: 'pm2_5', value: 19.5, unit: 'ug/m3', averaging_period: 'latest_reported' }],
+            quality_status: 'valid', limitations: ['Station-specific reading.'],
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/air/forecast')) {
+          return new Response(JSON.stringify({ error: { code: 'SOURCE_UNAVAILABLE', message: 'Forecast disabled' } }), { status: 503 });
+        }
+        if (url.endsWith('/api/v1/plan')) {
+          return new Response(JSON.stringify({
+            plan_id: 'ground-plan', rule_version: 'test', record_type: 'observation', actions: [], limitations: [],
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/air-quality/current')) {
+          return new Response(JSON.stringify({
+            location: { latitude: 28.6139, longitude: 77.209, display_name: 'Delhi' },
+            ground_observations: [{
+              station_id: 'openaq:555', name: 'Test monitor', latitude: 28.6, longitude: 77.19,
+              provider: 'openaq_v3', agency: 'OpenAQ contributor', source_kind: 'ground_observation',
+              is_monitor: true, observed_at: '2026-11-30T09:00:00Z', freshness: 'fresh',
+              reported_official_aqi: null, computed_cpcb_aqi: null, pollutants: [
+                { pollutant: 'pm2_5', value: 19.5, unit: 'ug/m3', averaging_period: 'latest_reported' },
+              ], source_url: 'https://example.test/openaq/555',
+            }],
+            nearest_station: null, computed_cpcb_aqi: null, cpcb_category: null,
+            cpcb_eligibility_reason: 'OpenAQ is not official CPCB AQI.', model_forecast_context: null,
+            weather_context: null, sources_used: ['openaq_v3'], limitations: [],
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/context/fires')) {
+          return new Response(JSON.stringify({
+            bbox: [76.8, 28.3, 77.6, 29.0], days: 1,
+            hotspots: [{
+              hotspot_id: 'firms:1', latitude: 28.7, longitude: 77.2, acquired_at: '2026-11-30T08:00:00Z',
+              satellite: 'N', instrument: 'VIIRS', confidence: 'high', frp_mw: 4.2,
+              daynight: 'D', source_kind: 'satellite_detection', freshness: 'fresh',
+            }],
+            source_kind: 'satellite_detection', attribution: 'NASA FIRMS', stale: false,
+            advisory_note: 'Thermal detections only; no local pollution causality.', limitations: [],
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Not found' } }), { status: 404 });
+      }),
+    );
+
+    render(<App />);
+    await userEvent.click(desktopNav().getByRole('link', { name: /Explore & Map/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Nearby verified ground observations' })).toBeInTheDocument();
+    expect(await screen.findByText('Test monitor')).toBeInTheDocument();
+    expect(screen.getByText(/PM2\.5 19\.5/)).toBeInTheDocument();
+    expect(screen.getByText('OpenAQ v3 ground monitor')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'NASA FIRMS hotspots nearby' })).toBeInTheDocument();
+    expect(await screen.findByText(/Thermal detections only; no local pollution causality/i)).toBeInTheDocument();
   });
 
   it('handles denied browser geolocation gracefully and preserves manual city selection (LOC-01)', async () => {
@@ -103,22 +211,15 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     expect(screen.getByText(/Marked not feasible \(work constraint\)/i)).toBeInTheDocument();
   });
 
-  it('saves a local check, displays it in Trends & History, and confirms before clearing', async () => {
+  it('does not save an unavailable placeholder as an air check', async () => {
     render(<App />);
     await userEvent.click(desktopNav().getByRole('link', { name: /Trends & History/i }));
     expect(await screen.findByText('No saved checks yet')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('link', { name: /Go to overview/i }));
-    await userEvent.click(screen.getByRole('button', { name: /Save this air check/i }));
+    expect(screen.getByRole('button', { name: /Save this air check/i })).toBeDisabled();
 
     await userEvent.click(desktopNav().getByRole('link', { name: /Trends & History/i }));
-    expect(await screen.findByText('Delhi')).toBeInTheDocument();
-
-    // Clear all opens accessible confirmation modal first
-    await userEvent.click(screen.getByRole('button', { name: 'Clear all' }));
-    const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByText(/Clear all saved device checks\?/i)).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Clear checks' }));
     expect(screen.getByText('No saved checks yet')).toBeInTheDocument();
   });
 
@@ -153,7 +254,7 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
   it('supports keyboard completion, theme switching, mobile navigation, and unconfigured auth notice', async () => {
     render(<App />);
     const actionBtn = screen.getByRole('button', {
-      name: /Mark completed: Check conditions before changing your routine/i,
+      name: /Mark completed: Check a verified local source before changing an outdoor routine/i,
     });
     actionBtn.focus();
     expect(actionBtn).toHaveFocus();
@@ -183,7 +284,17 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === 'http://localhost:8000/api/v1/health') {
-        return new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0' }), { status: 200 });
+        return new Response(JSON.stringify({
+          status: 'ok',
+          api_version: '1.0.0',
+          liveness: 'healthy',
+          readiness: 'ready',
+          dependencies: {
+            database: { status: 'not_configured', note: 'Guest mode' },
+            authentication: { status: 'not_configured', note: 'Guest mode' },
+            providers: { status: 'healthy', note: 'Verified provider response' },
+          },
+        }), { status: 200 });
       }
       if (url === 'http://localhost:8000/api/v1/source-status') {
         return new Response(
@@ -297,7 +408,7 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     expect(screen.getByText('MODEL FORECAST')).toBeInTheDocument();
     expect(screen.getByText('Not reported')).toBeInTheDocument();
     expect(screen.getByText('Shift brisk walk to midday')).toBeInTheDocument();
-    expect(screen.getByText(/API connected · v1.0.0/)).toBeInTheDocument();
+    expect(screen.getByText(/API process healthy - daily forecast ready \(v1.0.0\)/)).toBeInTheDocument();
     expect(screen.getByText(/1 missing interval shown as gaps/i)).toBeInTheDocument();
 
     // Switch forecast chart to accessible Table view
@@ -313,7 +424,7 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     expect(await screen.findByText(/CAMS Global indicates elevated PM2\.5/)).toBeInTheDocument();
   });
 
-  it('never reports connected when /api/v1/health fails and falls back to labelled demo (DATA-05)', async () => {
+  it('never reports ready when /api/v1/health fails and shows unavailable guidance (DATA-05)', async () => {
     vi.stubEnv('VITE_DATA_MODE', 'live');
     vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
     vi.stubGlobal(
@@ -327,9 +438,9 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     );
     render(<App />);
     expect(await screen.findByText('AIRWISE API unavailable')).toBeInTheDocument();
-    expect(screen.queryByText(/API connected/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/environmental data ready/i)).not.toBeInTheDocument();
     const alertBanner = await screen.findByRole('alert');
-    expect(alertBanner).toHaveTextContent(/Showing the labelled demo state\./);
+    expect(alertBanner).toHaveTextContent(/Environmental data is unavailable; planning guidance is not based on a current local reading\./);
     expect(alertBanner).not.toHaveTextContent(/\.\./);
   });
 
@@ -358,7 +469,14 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
         if (url.endsWith('/api/v1/health')) {
-          return Promise.resolve(new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0' }), { status: 200 }));
+          return Promise.resolve(new Response(JSON.stringify({
+            status: 'ok', api_version: '1.0.0', liveness: 'healthy', readiness: 'degraded',
+            dependencies: {
+              database: { status: 'not_configured', note: 'Guest mode' },
+              authentication: { status: 'not_configured', note: 'Guest mode' },
+              providers: { status: 'loading', note: 'Awaiting provider response' },
+            },
+          }), { status: 200 }));
         }
         if (url.endsWith('/api/v1/source-status')) {
           return Promise.resolve(new Response(JSON.stringify({ sources: [] }), { status: 200 }));
@@ -515,7 +633,14 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.endsWith('/api/v1/health')) {
-          return new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0' }), { status: 200 });
+          return new Response(JSON.stringify({
+            status: 'ok', api_version: '1.0.0', liveness: 'healthy', readiness: 'degraded',
+            dependencies: {
+              database: { status: 'not_configured', note: 'Guest mode' },
+              authentication: { status: 'not_configured', note: 'Guest mode' },
+              providers: { status: 'loading', note: 'Awaiting provider response' },
+            },
+          }), { status: 200 });
         }
         if (url.endsWith('/api/v1/source-status')) {
           return new Response(JSON.stringify({ sources: [] }), { status: 200 });

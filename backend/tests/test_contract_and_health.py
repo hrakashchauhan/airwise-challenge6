@@ -3,8 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import yaml
 from fastapi.testclient import TestClient
+
+from app.main import create_app
+from tests.conftest import make_test_settings
 
 
 def test_health_endpoint(demo_app) -> None:
@@ -14,9 +18,30 @@ def test_health_endpoint(demo_app) -> None:
     assert resp.status_code == 200
     assert resp.headers.get("X-Request-ID")
     data = resp.json()
-    assert data == {"status": "ok", "api_version": "1.0.0"}
-    # Ensure no topology or secrets leak
-    assert set(data.keys()) == {"status", "api_version"}
+    assert data == {
+        "status": "ok",
+        "api_version": "1.0.0",
+        "liveness": "healthy",
+        "readiness": "degraded",
+        "dependencies": {
+            "database": {
+                "status": "not_configured",
+                "note": "Persistent account storage is not configured; guest operation remains available.",
+            },
+            "authentication": {
+                "status": "not_configured",
+                "note": "Managed authentication is not configured; protected account features are unavailable.",
+            },
+            "providers": {
+                "status": "not_configured",
+                "note": "No environmental provider is configured for this process.",
+            },
+        },
+    }
+    # Dependency states are intentionally sanitized: no topology, hosts, or secrets.
+    serialized = resp.text.lower()
+    assert "api_key" not in serialized
+    assert "service_role" not in serialized
 
 
 def test_source_status_endpoint_sanitized(demo_app) -> None:
@@ -36,6 +61,50 @@ def test_source_status_endpoint_sanitized(demo_app) -> None:
     assert "service_role" not in serialized
 
 
+def test_health_readiness_requires_fresh_daily_summary_source() -> None:
+    """A map provider alone cannot make Today/Trends appear ready."""
+    openaq_locations = {
+        "results": [
+            {
+                "id": 555,
+                "name": "Verified monitor",
+                "country": {"code": "IN"},
+                "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
+                "provider": {"name": "OpenAQ partner"},
+                "isMonitor": True,
+                "datetimeLast": {"utc": "2026-11-29T20:00:00Z"},
+                "sensors": [],
+            }
+        ]
+    }
+    app = create_app(
+        make_test_settings(
+            app_env="production",
+            airwise_data_mode="live",
+            airwise_enable_cams_forecast=False,
+            airwise_enable_openaq=True,
+            openaq_api_key="test-openaq-key",
+        ),
+        http_transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=openaq_locations)),
+    )
+
+    with TestClient(app) as client:
+        map_response = client.get(
+            "/api/v1/map/stations",
+            params={"bbox": "76.8,28.3,77.6,29.0", "zoom": 10},
+        )
+        health_response = client.get("/api/v1/health")
+        summary_response = client.get("/api/v1/air/summary", params={"latitude": 28.61, "longitude": 77.20})
+
+    assert map_response.status_code == 200
+    assert health_response.status_code == 200
+    health = health_response.json()
+    assert health["dependencies"]["providers"]["status"] == "healthy"
+    assert health["readiness"] == "degraded"
+    assert summary_response.status_code == 503
+    assert summary_response.json()["error"]["code"] == "SOURCE_UNAVAILABLE"
+
+
 def test_openapi_contract_parity(demo_app) -> None:
     contract_path = Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml"
     contract = yaml.safe_load(contract_path.read_text(encoding="utf-8"))
@@ -52,3 +121,19 @@ def test_openapi_contract_parity(demo_app) -> None:
             actual_ops.add((path, method.lower()))
 
     assert actual_ops == expected_ops
+
+    # These response and input schemas are hand-carried in the public contract.
+    # Keep their complete structure (including sanitized-state descriptions) in
+    # lockstep with the runtime-generated schema, not just their endpoints.
+    for schema_name in (
+        "HealthDependency",
+        "HealthDependencies",
+        "HealthResponse",
+        "SourceStatusItem",
+        "SourceStatusResponse",
+        "PlanRequest",
+    ):
+        assert (
+            actual_schema["components"]["schemas"][schema_name]
+            == contract["components"]["schemas"][schema_name]
+        )

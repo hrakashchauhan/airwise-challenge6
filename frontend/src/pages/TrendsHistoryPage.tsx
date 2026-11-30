@@ -39,7 +39,6 @@ export function TrendsHistoryPage() {
 
   const {
     city,
-    mode,
     forecast,
     forecastHours,
     localSavedChecks,
@@ -154,17 +153,13 @@ export function TrendsHistoryPage() {
           />
         </div>
 
-        {mode === 'demo' || !forecast ? (
+        {!forecast ? (
           <div className="surface surface--sunken" style={{ padding: 'var(--space-5)' }}>
             <strong style={{ display: 'block', fontSize: 'var(--text-body-sm)' }}>
-              {mode === 'demo'
-                ? 'No forecast series in demo mode'
-                : 'Forecast series currently unavailable'}
+              Forecast series currently unavailable
             </strong>
             <p className="text-secondary" style={{ fontSize: 'var(--text-label)', marginTop: '4px' }}>
-              Connect Live API mode to inspect 24h–72h CAMS Global pollutant concentration curves
-              and tabular breakdowns. Historical upstream station time-series are tracked for Phase 2
-              (DEP-03).
+              A verified model forecast is not currently available for this location. Historical upstream station time-series appear only when a legitimate provider response is available.
             </p>
           </div>
         ) : (

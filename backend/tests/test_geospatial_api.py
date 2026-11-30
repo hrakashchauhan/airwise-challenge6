@@ -1,7 +1,9 @@
 """Integration tests for AIRWISE v7 geospatial map endpoints, current multi-source air, and grounded explainer."""
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 import httpx
 from fastapi.testclient import TestClient
 
@@ -140,6 +142,8 @@ def test_map_config_stations_clustering_context_and_coverage() -> None:
         assert curr.status_code == 200
         curr_data = curr.json()
         assert len(curr_data["ground_observations"]) >= 1
+        openaq_reading = next(item for item in curr_data["ground_observations"] if item["provider"] == "openaq_v3")
+        assert openaq_reading["pollutants"][0]["value"] == 98.5
         assert curr_data["model_forecast_context"]["record_type"] == "forecast"
         assert curr_data["weather_context"]["wind_speed_10m_kmh"] in (5.8, 5.1)
 
@@ -158,6 +162,87 @@ def test_map_config_stations_clustering_context_and_coverage() -> None:
         assert places.status_code == 200
         assert places.json()["results"][0]["short_name"] == "Kochi"
         assert "OpenStreetMap" in places.json()["attribution"]
+
+
+def test_summary_uses_nearest_verified_observation_when_cams_is_disabled() -> None:
+    """A working ground monitor is useful, but never misrepresented as a forecast."""
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=False,
+        airwise_enable_openaq=True,
+        openaq_api_key="test-oaq",
+        geocoder_provider="local_index",
+    )
+    app = create_app(settings, http_transport=_make_full_v7_transport())
+
+    with TestClient(app) as client:
+        summary = client.get("/api/v1/air/summary", params={"latitude": 28.6139, "longitude": 77.2090})
+        forecast = client.get("/api/v1/air/forecast", params={"latitude": 28.6139, "longitude": 77.2090})
+
+    assert summary.status_code == 200
+    body = summary.json()
+    assert body["record_type"] == "observation"
+    assert body["source"]["provider"] == "openaq_v3"
+    assert body["source"]["data_kind"] == "station_observation"
+    assert body["pollutants"][0]["value"] == 98.5
+    assert any("Modelled forecast unavailable" in item for item in body["limitations"])
+    # No observation is converted into a synthetic time-series forecast.
+    assert forecast.status_code == 503
+
+
+def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None:
+    """A slow official-feed page must not delay an independently verified monitor."""
+    openaq_location = {
+        "id": 555,
+        "name": "Prompt OpenAQ station",
+        "locality": "New Delhi",
+        "country": {"code": "IN"},
+        "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
+        "provider": {"name": "AirNow"},
+        "isMonitor": True,
+        "datetimeLast": {"utc": "2026-11-30T00:00:00Z"},
+        "sensors": [{"id": 777, "parameter": {"name": "pm25", "units": "µg/m3"}}],
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "api.data.gov.in" in request.url.host:
+            # This should be cancelled once the OpenAQ task supplies a real value.
+            await asyncio.sleep(5)
+            return httpx.Response(200, json={"records": []})
+        if "api.openaq.org" in request.url.host:
+            if request.url.path == "/v3/locations":
+                return httpx.Response(200, json={"results": [openaq_location]})
+            if request.url.path == "/v3/locations/555":
+                return httpx.Response(200, json={"results": [openaq_location]})
+            if request.url.path == "/v3/locations/555/latest":
+                return httpx.Response(
+                    200,
+                    json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": "2026-11-30T00:00:00Z"}}]},
+                )
+        return httpx.Response(404, json={"error": "unmocked"})
+
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=False,
+        airwise_enable_live_cpcb=True,
+        data_gov_in_api_key="test-ogd",
+        data_gov_in_resource_id="res-ogd",
+        airwise_enable_openaq=True,
+        openaq_api_key="test-oaq",
+        geocoder_provider="local_index",
+    )
+    app = create_app(settings, http_transport=httpx.MockTransport(handler))
+
+    started = time.monotonic()
+    with TestClient(app) as client:
+        response = client.get("/api/v1/air/summary", params={"latitude": 28.6139, "longitude": 77.2090})
+    elapsed = time.monotonic() - started
+
+    assert response.status_code == 200
+    assert response.json()["source"]["provider"] == "openaq_v3"
+    assert elapsed < 1.5
 
 
 def test_assistant_explain_rejects_hallucinated_concentration_numbers() -> None:

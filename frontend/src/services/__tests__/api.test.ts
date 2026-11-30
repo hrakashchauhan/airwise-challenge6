@@ -96,6 +96,65 @@ describe('API transport safety, cancellation & retry boundaries', () => {
     expect(body.time_of_day).toBe('morning');
   });
 
+  it('requests nearby ground observations and FIRMS context from explicit real-data endpoints', async () => {
+    const fetchSpy = vi.fn(async (_input: RequestInfo | URL) => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await api.currentAir(28.6139, 77.209);
+    await api.fires('76.8,28.3,77.6,29.0');
+
+    expect(String(fetchSpy.mock.calls[0][0])).toContain(
+      '/api/v1/air-quality/current?latitude=28.6139&longitude=77.209',
+    );
+    expect(String(fetchSpy.mock.calls[1][0])).toContain(
+      '/api/v1/context/fires?bbox=76.8%2C28.3%2C77.6%2C29.0&days=1&limit=20',
+    );
+  });
+
+  it('uses authenticated, encoded account-saved-place endpoints without inventing country metadata', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        if ((init?.method || 'GET') === 'POST') {
+          return new Response(
+            JSON.stringify({
+              id: 'place-1',
+              user_id: 'u1',
+              label: 'Home',
+              latitude: 9.9312,
+              longitude: 76.2673,
+              admin_area: 'Kerala',
+            }),
+            { status: 201 },
+          );
+        }
+        return new Response(JSON.stringify({ deleted: true, id: 'place/1' }), { status: 200 });
+      }),
+    );
+
+    await api.me.createSavedPlace({
+      label: 'Home',
+      latitude: 9.9312,
+      longitude: 76.2673,
+      admin_area: 'Kerala',
+    });
+    await api.me.deleteSavedPlace('place/1');
+
+    expect(calls[0].url).toContain('/api/v1/me/saved-places');
+    expect(calls[0].init?.method).toBe('POST');
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      label: 'Home',
+      latitude: 9.9312,
+      longitude: 76.2673,
+      admin_area: 'Kerala',
+    });
+    expect(calls[1].url).toContain('/api/v1/me/saved-places/place%2F1');
+    expect(calls[1].init?.method).toBe('DELETE');
+  });
+
   it('refreshes JWT once on 401 and surfaces Retry-After on 429 rate-limit responses', async () => {
     mockSupabaseHelpers.getAccessToken.mockResolvedValue('tok-initial');
     mockSupabaseHelpers.refreshAccessToken.mockResolvedValue('tok-refreshed');

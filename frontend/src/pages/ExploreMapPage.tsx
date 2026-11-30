@@ -1,12 +1,14 @@
-import { useDeferredValue, useState, type FormEvent } from 'react';
+import { useDeferredValue, useEffect, useState, type FormEvent } from 'react';
+import { api, isLiveConfigured } from '../api';
 import { useAir } from '../app/AirContext';
 import { useRouter } from '../app/router';
 import { ProvenanceBadge } from '../components/AirDataComponents';
 import { Icon } from '../components/Icon';
 import { IndiaAirshedMap } from '../components/IndiaAirshedMap';
-import { formatIstTimestamp } from '../domain/airQuality';
+import { formatIstTimestamp, formatPollutantValue, POLLUTANT_META } from '../domain/airQuality';
 import { formatPrecisionLabel, searchSupportedCities } from '../domain/locations';
 import { validateCoordinatesInput } from '../domain/validation';
+import type { CurrentAirQualityResponse, FireHotspotsResponse } from '../types';
 
 export function ExploreMapPage() {
   const { navigate } = useRouter();
@@ -30,6 +32,68 @@ export function ExploreMapPage() {
   const [lonInput, setLonInput] = useState('');
   const [labelInput, setLabelInput] = useState('');
   const [coordError, setCoordError] = useState<string | null>(null);
+  const [nearbyAir, setNearbyAir] = useState<CurrentAirQualityResponse | null>(null);
+  const [nearbyAirLoading, setNearbyAirLoading] = useState(false);
+  const [nearbyAirError, setNearbyAirError] = useState('');
+  const [fires, setFires] = useState<FireHotspotsResponse | null>(null);
+  const [firesLoading, setFiresLoading] = useState(false);
+  const [firesError, setFiresError] = useState('');
+
+  useEffect(() => {
+    if (!isLiveConfigured()) {
+      setNearbyAir(null);
+      setNearbyAirLoading(false);
+      setNearbyAirError('');
+      setFires(null);
+      setFiresLoading(false);
+      setFiresError('');
+      return;
+    }
+
+    const controller = new AbortController();
+    const fireBbox = [
+      Math.max(-180, city.longitude - 0.4),
+      Math.max(-90, city.latitude - 0.4),
+      Math.min(180, city.longitude + 0.4),
+      Math.min(90, city.latitude + 0.4),
+    ].join(',');
+
+    setNearbyAirLoading(true);
+    setNearbyAirError('');
+    void api
+      .currentAir(city.latitude, city.longitude, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setNearbyAir(response);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setNearbyAir(null);
+          setNearbyAirError(error instanceof Error ? error.message : 'Nearby ground observations could not be loaded.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setNearbyAirLoading(false);
+      });
+
+    setFiresLoading(true);
+    setFiresError('');
+    void api
+      .fires(fireBbox, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setFires(response);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setFires(null);
+          setFiresError(error instanceof Error ? error.message : 'Satellite hotspot context could not be loaded.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setFiresLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [city.latitude, city.longitude]);
 
   const handleCustomCoordinates = (e: FormEvent) => {
     e.preventDefault();
@@ -327,6 +391,140 @@ export function ExploreMapPage() {
             </div>
           </section>
 
+          <section className="surface" aria-labelledby="nearby-observations-heading">
+            <div style={{ display: 'grid', gap: 'var(--space-3)' }}>
+              <div>
+                <span className="eyebrow">GROUND MEASUREMENTS NEAR THIS POINT</span>
+                <h2 id="nearby-observations-heading" style={{ fontSize: 'var(--text-h3)', marginTop: '4px' }}>
+                  Nearby verified ground observations
+                </h2>
+                <p className="text-secondary" style={{ fontSize: 'var(--text-caption)', marginTop: '4px' }}>
+                  Values are reported at named stations, not interpolated to this location. OpenAQ
+                  concentrations are never labelled as official CPCB AQI.
+                </p>
+              </div>
+
+              {!isLiveConfigured() ? (
+                <p className="text-secondary" role="status">
+                  Configure the AIRWISE API to request nearby verified observations.
+                </p>
+              ) : nearbyAirLoading ? (
+                <p className="text-secondary" role="status">Loading nearby verified observations.</p>
+              ) : nearbyAirError ? (
+                <p className="field-error" role="alert">
+                  Nearby ground observations are unavailable: {nearbyAirError}
+                </p>
+              ) : nearbyAir ? (
+                <>
+                  {nearbyAir.ground_observations.length === 0 ? (
+                    <p className="text-secondary" role="status">
+                      No current supported ground-station concentration was returned within the search radius.
+                    </p>
+                  ) : (
+                    <div className="source-adapter-grid">
+                      {nearbyAir.ground_observations.map((station) => (
+                        <article key={station.station_id} className="adapter-card">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'start' }}>
+                            <div>
+                              <strong style={{ display: 'block', fontSize: 'var(--text-label)' }}>{station.name}</strong>
+                              <span className="text-secondary" style={{ fontSize: 'var(--text-caption)' }}>
+                                {station.provider === 'cpcb_ogd'
+                                  ? 'CPCB / data.gov.in ground station'
+                                  : station.is_monitor
+                                    ? 'OpenAQ v3 ground monitor'
+                                    : 'OpenAQ v3 low-cost ground sensor'}
+                              </span>
+                            </div>
+                            <span className="meta-pill">{station.freshness}</span>
+                          </div>
+                          {station.observed_at && (
+                            <span className="text-tertiary tabular" style={{ fontSize: 'var(--text-caption)' }}>
+                              Reported: {formatIstTimestamp(station.observed_at)}
+                            </span>
+                          )}
+                          {station.provider === 'cpcb_ogd' && station.reported_official_aqi != null && (
+                            <strong style={{ fontSize: 'var(--text-caption)' }}>
+                              Reported official CPCB AQI: {station.reported_official_aqi}
+                            </strong>
+                          )}
+                          {station.provider === 'cpcb_ogd' && station.reported_official_aqi == null && station.computed_cpcb_aqi != null && (
+                            <strong style={{ fontSize: 'var(--text-caption)' }}>
+                              Computed CPCB NAQI: {station.computed_cpcb_aqi}
+                            </strong>
+                          )}
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            {station.pollutants.map((pollutant) => (
+                              <span key={pollutant.pollutant} className="meta-pill">
+                                {POLLUTANT_META[pollutant.pollutant].label} {formatPollutantValue(pollutant.value)} {pollutant.unit || 'unit not reported'}
+                              </span>
+                            ))}
+                          </div>
+                          <a href={station.source_url} target="_blank" rel="noopener noreferrer">
+                            Open source record <span className="sr-only">for {station.name}</span>
+                          </a>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                  {nearbyAir.limitations.length > 0 && (
+                    <ul className="text-secondary" style={{ margin: 0, paddingLeft: 'var(--space-5)', fontSize: 'var(--text-caption)' }}>
+                      {nearbyAir.limitations.slice(0, 4).map((limitation) => <li key={limitation}>{limitation}</li>)}
+                    </ul>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </section>
+
+          <section className="surface surface--subtle" aria-labelledby="fire-context-heading">
+            <div style={{ display: 'grid', gap: 'var(--space-3)' }}>
+              <div>
+                <span className="eyebrow">SATELLITE CONTEXT</span>
+                <h2 id="fire-context-heading" style={{ fontSize: 'var(--text-h3)', marginTop: '4px' }}>
+                  NASA FIRMS hotspots nearby
+                </h2>
+                <p className="text-secondary" style={{ fontSize: 'var(--text-caption)', marginTop: '4px' }}>
+                  Thermal hotspot detections are not air-quality readings and do not establish local pollution causality.
+                </p>
+              </div>
+
+              {!isLiveConfigured() ? (
+                <p className="text-secondary" role="status">Configure the AIRWISE API to request optional satellite context.</p>
+              ) : firesLoading ? (
+                <p className="text-secondary" role="status">Loading NASA FIRMS hotspot context.</p>
+              ) : firesError ? (
+                <p className="text-secondary" role="status">NASA FIRMS hotspot context is unavailable: {firesError}</p>
+              ) : fires ? (
+                <>
+                  <p className="text-secondary" style={{ fontSize: 'var(--text-label)' }}>{fires.advisory_note}</p>
+                  {fires.stale && <p className="field-error">Satellite hotspot results may be stale.</p>}
+                  {fires.hotspots.length === 0 ? (
+                    <p className="text-secondary" role="status">No hotspot detections were returned for this small area and time window.</p>
+                  ) : (
+                    <ul className="source-adapter-grid" aria-label="NASA FIRMS hotspot detections" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+                      {fires.hotspots.slice(0, 8).map((hotspot) => (
+                        <li key={hotspot.hotspot_id} className="adapter-card">
+                          <strong>{hotspot.satellite} / {hotspot.instrument}</strong>
+                          <span className="text-secondary tabular" style={{ fontSize: 'var(--text-caption)' }}>
+                            Detected: {formatIstTimestamp(hotspot.acquired_at)} · confidence: {hotspot.confidence}
+                          </span>
+                          <span className="text-tertiary tabular" style={{ fontSize: 'var(--text-caption)' }}>
+                            {hotspot.latitude.toFixed(3)}, {hotspot.longitude.toFixed(3)}{hotspot.frp_mw != null ? ` · FRP ${hotspot.frp_mw} MW` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {fires.limitations.length > 0 && (
+                    <ul className="text-secondary" style={{ margin: 0, paddingLeft: 'var(--space-5)', fontSize: 'var(--text-caption)' }}>
+                      {fires.limitations.slice(0, 3).map((limitation) => <li key={limitation}>{limitation}</li>)}
+                    </ul>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </section>
+
           {/* Source Adapter Status Transparency */}
           <section className="surface" aria-labelledby="adapters-heading">
             <div style={{ display: 'grid', gap: 'var(--space-3)' }}>
@@ -366,7 +564,7 @@ export function ExploreMapPage() {
                 </div>
               ) : (
                 <p className="text-secondary" style={{ fontSize: 'var(--text-label)' }}>
-                  Connect Live API mode to inspect real-time environmental source connector status.
+                  Environmental source connector status is unavailable because the AIRWISE API could not be reached.
                 </p>
               )}
             </div>

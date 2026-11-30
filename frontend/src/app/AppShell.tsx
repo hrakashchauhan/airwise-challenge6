@@ -9,7 +9,7 @@ import { useTheme } from './ThemeContext';
 const PRIMARY_NAV_DEFS: {
   route: CanonicalRoute;
   to: string;
-  key: 'navToday' | 'navExplore' | 'navPlan' | 'navTrends' | 'navSaved';
+  key: 'navToday' | 'navExplore' | 'navPlan' | 'navTrends' | 'navLearning' | 'navSaved';
   mobileEn: string;
   mobileHi: string;
   icon: IconName;
@@ -19,6 +19,7 @@ const PRIMARY_NAV_DEFS: {
   { route: 'plan', to: '/plan', key: 'navPlan', mobileEn: 'Plan', mobileHi: 'योजना', icon: 'calendar' },
   { route: 'trends', to: '/trends', key: 'navTrends', mobileEn: 'Trends', mobileHi: 'रुझान', icon: 'chart' },
   { route: 'saved', to: '/saved', key: 'navSaved', mobileEn: 'Saved', mobileHi: 'सहेजे', icon: 'bookmark' },
+  { route: 'learning', to: '/learning', key: 'navLearning', mobileEn: 'Learn', mobileHi: 'Learn', icon: 'info' },
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -27,14 +28,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, displayName, sessionExpired, dismissSessionExpired, cloudError } = useAuth();
   const {
     city,
-    mode,
     liveConfigured,
     isOffline,
     serviceStatus,
     busy,
     error,
     announcement,
-    setMode,
     selectCity,
     refreshAll,
   } = useAir();
@@ -135,7 +134,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           {/* Mode & verified API connection bar */}
           <div className="utility-strip">
             <div className="utility-status-group">
-              {mode === 'live' && serviceStatus && (
+              {serviceStatus && (
                 <span role="status" className="utility-status-text">
                   {serviceStatus}
                 </span>
@@ -144,20 +143,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="utility-controls-group">
-              <label className="utility-mode-label">
-                <span>{t.dataModeLabel}</span>
-                <select
-                  aria-label="Data mode"
-                  className="utility-mode-select"
-                  value={mode}
-                  onChange={(e) => setMode(e.target.value as 'live' | 'demo')}
-                >
-                  <option value="demo">{t.demoFixture}</option>
-                  <option value="live" disabled={!liveConfigured}>
-                    {t.liveApi} {!liveConfigured ? '(not configured)' : ''}
-                  </option>
-                </select>
-              </label>
+              {!liveConfigured && <span className="meta-pill">Environmental API not configured</span>}
 
               <button
                 type="button"
@@ -183,25 +169,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {mode === 'demo' && (
+          {!liveConfigured && (
             <div className="status-banner status-banner--warning" role="status">
               <div className="status-banner-main">
-                <span className="provenance-badge provenance-badge--demo">DEMO — NOT LIVE DATA</span>
-                <span style={{ alignSelf: 'center' }}>
-                  Illustrative experience only. No pollutant measurements are displayed in demo mode.
+                <Icon name="info" size={18} />
+                <span>
+                  Environmental data is unavailable because the AIRWISE API is not configured. Daily planning remains general and is not based on a current local reading.
                 </span>
               </div>
-              {liveConfigured && (
-                <div className="status-banner-actions">
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--secondary"
-                    onClick={() => setMode('live')}
-                  >
-                    Switch to Live API
-                  </button>
-                </div>
-              )}
             </div>
           )}
 

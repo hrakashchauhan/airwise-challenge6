@@ -322,6 +322,110 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     expect(screen.getByText('Guest on this device')).toBeInTheDocument();
   });
 
+  it('never renders a prior account\'s saved places after an account switch while a request is pending', async () => {
+    window.history.replaceState(null, '', '/saved');
+    let resolveFirstSavedPlaces!: (response: Response) => void;
+    let resolveCreatedPlace!: (response: Response) => void;
+    let savedPlaceRequests = 0;
+
+    authMocks.getSession.mockResolvedValue({
+      data: {
+        session: { user: { id: 'user-a-id', email: 'asha@example.com' }, access_token: 'test-access-token-123' },
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/health')) {
+          return new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0', readiness: 'degraded' }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/source-status')) {
+          return new Response(JSON.stringify({ sources: [] }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/me/saved-places') && (init?.method || 'GET') === 'GET') {
+          savedPlaceRequests += 1;
+          if (savedPlaceRequests === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveFirstSavedPlaces = resolve;
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              items: [{ id: 'place-b', user_id: 'user-b-id', label: 'B private place', latitude: 9.93, longitude: 76.27 }],
+              total: 1,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/api/v1/me/saved-places') && init?.method === 'POST') {
+          return new Promise<Response>((resolve) => {
+            resolveCreatedPlace = resolve;
+          });
+        }
+        if (url.endsWith('/api/v1/me/profile')) {
+          return new Response(JSON.stringify({ user_id: 'user-a-id', display_name: null, locale: 'en', onboarding_completed: true }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/me/preferences')) {
+          return new Response(JSON.stringify({ user_id: 'user-a-id', persona: 'resident', budget_preference: 'no_cost', routine: [], goals: [], history_enabled: true }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/me/ai-usage')) {
+          return new Response(JSON.stringify({ usage_date_utc: '2026-11-30', used_today: 0, daily_limit: 50, remaining_today: 50, reset_at_utc: '2026-12-01T00:00:00Z', per_minute_limit: 60, ai_configured: false }), { status: 200 });
+        }
+        if (url.includes('/api/v1/me/reports/')) {
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        if (url.includes('/api/v1/me/')) {
+          return new Response(JSON.stringify({ items: [], page: 0, page_size: 20, has_more: false }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    render(<App />);
+    await vi.waitFor(() => expect(savedPlaceRequests).toBe(1));
+    await userEvent.click(screen.getByRole('button', { name: /Pin & sync active city/i }));
+    await vi.waitFor(() => expect(resolveCreatedPlace).toBeTypeOf('function'));
+
+    await act(async () => {
+      authMocks.authCallback?.('SIGNED_IN', {
+        user: { id: 'user-b-id', email: 'bina@example.com' },
+        access_token: 'test-access-token-123',
+      });
+    });
+
+    expect(await screen.findByText('B private place')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveCreatedPlace(
+        new Response(
+          JSON.stringify({
+            id: 'created-a',
+            user_id: 'user-a-id',
+            label: 'A created place',
+            latitude: 28.61,
+            longitude: 77.2,
+          }),
+          { status: 201 },
+        ),
+      );
+      resolveFirstSavedPlaces(
+        new Response(
+          JSON.stringify({
+            items: [{ id: 'place-a', user_id: 'user-a-id', label: 'A private place', latitude: 28.61, longitude: 77.2 }],
+            total: 1,
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByText('A private place')).not.toBeInTheDocument();
+    expect(screen.queryByText('A created place')).not.toBeInTheDocument();
+    expect(screen.getByText('B private place')).toBeInTheDocument();
+  });
+
   it('rejects invalid login/signup validation, prevents duplicate submissions, and handles password reset updates (AUTH-03, AUTH-05)', async () => {
     window.history.replaceState(null, '', '/auth/signup');
     render(<App />);
@@ -372,7 +476,14 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.endsWith('/api/v1/health')) {
-          return new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0' }), { status: 200 });
+          return new Response(JSON.stringify({
+            status: 'ok', api_version: '1.0.0', liveness: 'healthy', readiness: 'degraded',
+            dependencies: {
+              database: { status: 'loading', note: 'Configured for cloud account access' },
+              authentication: { status: 'loading', note: 'Configured for token verification' },
+              providers: { status: 'loading', note: 'Awaiting provider response' },
+            },
+          }), { status: 200 });
         }
         if (url.endsWith('/api/v1/source-status')) {
           return new Response(JSON.stringify({ sources: [] }), { status: 200 });

@@ -14,6 +14,8 @@ from app.schemas.api import (
     CoverageAreaResponse,
     CurrentAirQualityResponse,
     FireHotspotsResponse,
+    HealthDependencies,
+    HealthDependency,
     ForecastResponse,
     HealthResponse,
     MapConfigResponse,
@@ -44,8 +46,79 @@ def _validate_coordinates(latitude: float, longitude: float) -> tuple[float, flo
 
 @router.get("/health", response_model=HealthResponse, operation_id="getHealth")
 async def get_health(request: Request) -> HealthResponse:
+    """Report process liveness separately from readiness and dependency state.
+
+    This endpoint never performs network probes. Provider calls remain on their
+    normal request paths, so an inexpensive Render health check cannot exhaust
+    third-party quotas or make a configured provider look live.
+    """
     settings = request.app.state.settings
-    return HealthResponse(status="ok", api_version=settings.api_version)
+    source_items = request.app.state.air_service.get_source_status().sources
+    environmental = [
+        item
+        for item in source_items
+        if item.provider in {"cpcb_ogd", "openaq_v3", "open_meteo_cams"}
+    ]
+    if any(item.status == "available" for item in environmental):
+        provider_health = HealthDependency(
+            status="healthy",
+            note="At least one environmental provider has succeeded in this process.",
+        )
+    elif any(item.status == "stale" for item in environmental):
+        provider_health = HealthDependency(
+            status="degraded",
+            note="Only stale cached environmental data is currently available.",
+        )
+    elif any(item.status == "loading" for item in environmental):
+        provider_health = HealthDependency(
+            status="loading",
+            note="Environmental providers are configured but have not yet completed a verified request.",
+        )
+    elif any(item.status == "unavailable" for item in environmental):
+        provider_health = HealthDependency(
+            status="unavailable",
+            note="No configured environmental provider has a usable response in this process.",
+        )
+    else:
+        provider_health = HealthDependency(
+            status="not_configured",
+            note="No environmental provider is configured for this process.",
+        )
+
+    database_health = HealthDependency(
+        status="loading" if settings.is_supabase_db_configured() else "not_configured",
+        note=(
+            "Supabase configuration is present; connectivity is verified only on protected requests."
+            if settings.is_supabase_db_configured()
+            else "Persistent account storage is not configured; guest operation remains available."
+        ),
+    )
+    auth_health = HealthDependency(
+        status="loading" if settings.is_auth_configured() else "not_configured",
+        note=(
+            "JWT verification is configured; a valid token is verified on protected requests."
+            if settings.is_auth_configured()
+            else "Managed authentication is not configured; protected account features are unavailable."
+        ),
+    )
+    # `/air/summary` and `/air/forecast` are the daily-reading paths used by
+    # Today and Trends. A successful map-only provider such as OpenAQ must not
+    # make the whole app appear ready while CAMS cannot produce that primary
+    # environmental context. A stale CAMS cache remains usable, but is
+    # deliberately reported as degraded rather than fresh-ready.
+    cams_health = next((item for item in source_items if item.provider == "open_meteo_cams"), None)
+    readiness = "ready" if cams_health is not None and cams_health.status == "available" else "degraded"
+    return HealthResponse(
+        status="ok",
+        api_version=settings.api_version,
+        liveness="healthy",
+        readiness=readiness,
+        dependencies=HealthDependencies(
+            database=database_health,
+            authentication=auth_health,
+            providers=provider_health,
+        ),
+    )
 
 
 @router.get("/air/summary", response_model=AirSummary, operation_id="getAirSummary")

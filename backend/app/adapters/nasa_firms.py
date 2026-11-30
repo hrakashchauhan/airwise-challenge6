@@ -7,7 +7,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -68,6 +68,7 @@ class NasaFirmsAdapter:
         self._breaker = ProviderCircuitBreaker(failure_threshold=3, cooldown_seconds=90.0)
         self._budget = GlobalRateBudget(max_calls=20, window_seconds=60.0)
         self._last_success_at: datetime | None = None
+        self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
         self._last_note: str = self._initial_note()
 
     def _initial_note(self) -> str:
@@ -83,11 +84,11 @@ class NasaFirmsAdapter:
     def health(self) -> AdapterHealth:
         if not self.is_configured():
             return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
-        if self._breaker.is_open():
+        if self._breaker.is_open() and self._result_status != "stale":
             return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
         return AdapterHealth(
             provider=self.provider_name,
-            status="available" if self._last_success_at else "unavailable",
+            status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
         )
@@ -113,7 +114,10 @@ class NasaFirmsAdapter:
         if self._breaker.is_open():
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                self._result_status = "stale"
+                self._last_note = "Serving cached NASA FIRMS hotspot context while the upstream circuit is open."
                 return stale.value[:limit], True
+            self._result_status = "unavailable"
             raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "NASA FIRMS circuit breaker open.")
 
         await self._budget.acquire_or_raise(self.provider_name)
@@ -125,14 +129,20 @@ class NasaFirmsAdapter:
             client_kwargs["transport"] = self._http_transport
 
         try:
-            async with httpx.AsyncClient(**client_kwargs) as client:
-                response = await client.get(url)
+            try:
+                async with httpx.AsyncClient(**client_kwargs) as client:
+                    response = await client.get(url)
+            except httpx.TimeoutException as exc:
+                self._last_note = "NASA FIRMS request timed out."
+                raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
+            except httpx.HTTPError as exc:
+                self._last_note = "NASA FIRMS request failed."
+                raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
+
             if response.status_code in (401, 403):
-                self._breaker.record_failure()
                 self._last_note = "NASA FIRMS rejected MAP_KEY."
                 raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
             if response.status_code >= 400:
-                self._breaker.record_failure()
                 self._last_note = f"NASA FIRMS returned HTTP {response.status_code}."
                 raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
 
@@ -140,20 +150,19 @@ class NasaFirmsAdapter:
             await self._cache.set(cache_key, records)
             self._breaker.record_success()
             self._last_success_at = datetime.now(timezone.utc)
+            self._result_status = "available"
             self._last_note = f"Fetched {len(records)} NASA FIRMS satellite hotspot detections."
             emit_event(logger, logging.INFO, "source_fetch_succeeded", dependency=self.provider_name, status_code=200)
             return records[:limit], False
         except UpstreamAdapterError:
+            self._breaker.record_failure()
+            self._result_status = "unavailable"
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                self._result_status = "stale"
+                self._last_note = "Serving cached NASA FIRMS hotspot context after upstream interruption."
                 return stale.value[:limit], True
             raise
-        except httpx.TimeoutException as exc:
-            self._breaker.record_failure()
-            raise UpstreamAdapterError("UPSTREAM_TIMEOUT", "NASA FIRMS request timed out.", is_timeout=True) from exc
-        except httpx.HTTPError as exc:
-            self._breaker.record_failure()
-            raise UpstreamAdapterError("UPSTREAM_ERROR", "NASA FIRMS request failed.") from exc
 
     @staticmethod
     def _parse_csv(csv_text: str) -> list[FireHotspotRecord]:

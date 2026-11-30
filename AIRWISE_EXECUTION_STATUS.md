@@ -1,10 +1,16 @@
-# AIRWISE v7 Execution Status — Backend Platform Complete
+# AIRWISE v7 Execution Status
 
-- **Branch:** `agent/v7-platform`
-- **Scope Completed:** Full AIRWISE v7 Backend Architecture, Multi-Source Environmental Adapters, India CPCB 2014 NAQI Engine, Geospatial Map Endpoints, Clerk RS256 JWKS + Svix Webhook Verification, Saved Places / Account Deletion Persistence, Grounded OpenAI Claim Validation, Staged PostGIS + Clerk-RLS SQL Migration + Rollback, OpenAPI Contract Sync, and Offline Test Suite.
-- **Preserved Safely:** Unstaged root `.env.example` left untouched; zero database migrations executed against production Supabase (`xvwmvolauhtfslylvfmc`); zero unapproved Render deployments triggered.
+## Recovery verification — 2026-11-30
 
-## Backend Modules Implemented & Verified
+- **Working branch:** `main`; changes are local and uncommitted.
+- **Completed locally:** no-demo error handling across the browser and API, truthful provider lifecycle status (`loading`, `available`, `stale`, `unavailable`), liveness/readiness health output, map cluster rendering with bounded integer queries, a new Local Learning curated evidence library, and account-saved-place UI boundaries that distinguish browser pins from conditional cloud storage.
+- **Configuration template:** `.env.example` now documents the canonical `DATA_GOV_IN_*` names and the older `CPCB_OGD_*` compatibility aliases. It contains no runtime secrets.
+- **Latest local verification:** backend suite: 52 passed (one Starlette/httpx deprecation warning); frontend: 46 tests passed, typecheck passed, and production build passed. The build retains a non-blocking Vite warning for the large lazy map chunk (about 1.13 MB minified / 312 kB gzip).
+- **Direct provider-path check:** a local configured-source `/api/v1/air/summary` request returned a real OpenAQ-backed station observation (six reported pollutants) in about 2.8 seconds while CAMS was disabled. Health correctly remains `degraded` because a fresh CAMS forecast is unavailable; the response retains station-observation provenance rather than claiming a forecast.
+- **External state deliberately unchanged:** no Git commit/push, Render deploy, Supabase migration, or Clerk/Render dashboard setting was performed. `render.yaml` is a deployment blueprint, not confirmation of a deployment.
+- **Provider evidence:** source availability is process-local and only becomes `available` after a verified request. A provider configured in a new process begins as `loading`; a failure is shown as `unavailable` or a clearly labelled stale-cache result.
+
+## Implemented platform surface (code inventory, not external deployment proof)
 1. **Configuration & No-Demo Production Policy** ([config.py](backend/app/config.py), [render.yaml](render.yaml))
    - Defaults to `AIRWISE_DATA_MODE="live"` and `AIRWISE_DEMO_FALLBACK_ON_ERROR=False`.
    - `is_demo_allowed()` strictly restricted to `APP_ENV="test"` and omitted from `/api/v1/source-status` in non-test environments.
@@ -13,7 +19,7 @@
    - Exact piecewise linear sub-indices across `pm2_5`, `pm10`, `no2`, `o3`, `co` (`mg/m³`), `so2`, `nh3`, `pb`.
    - Strict gate enforcing `>= 3` pollutants, `PM2.5` or `PM10` inclusion, `>= 16h` (`8h` for `CO`/`O3`) completeness, and `source_kind == "ground_observation"`.
 3. **Environmental & Spatial Providers** (`backend/app/adapters/`)
-   - [data_gov_cpcb.py](backend/app/adapters/data_gov_cpcb.py): Official `api.data.gov.in` OGD CPCB station grouping, IST-to-UTC conversion, bbox filtering, statistical anomaly flagging, circuit breaker & bounded TTL cache.
+   - [data_gov_cpcb.py](backend/app/adapters/data_gov_cpcb.py): Official `api.data.gov.in` OGD CPCB station grouping, IST-to-UTC conversion, bounded pagination before bbox filtering, explicit raw-window truncation disclosure, statistical anomaly flagging, circuit breaker & bounded TTL cache.
    - [openaq_v3.py](backend/app/adapters/openaq_v3.py): Separate OpenAQ v3 adapter preserving monitor/sensor/unit/provider provenance, `GlobalRateBudget(55, 60.0)`, and `429 Retry-After` handling.
    - [open_meteo_weather.py](backend/app/adapters/open_meteo_weather.py): Separated `weather_context` dispersal adapter with explicit non-commercial terms guard.
    - [nasa_firms.py](backend/app/adapters/nasa_firms.py): Optional NASA FIRMS VIIRS NRT hotspot CSV parser labeled `satellite_detection` with non-causality warning.
@@ -21,11 +27,13 @@
    - [provider_registry.py](backend/app/adapters/provider_registry.py): Unified provider health status builder.
 4. **Geospatial, Multi-Source Orchestration & Grounded AI** ([air_service.py](backend/app/services/air_service.py), [geospatial_service.py](backend/app/services/geospatial_service.py), [assistant_service.py](backend/app/services/assistant_service.py), [v1.py](backend/app/routers/v1.py))
    - Added `/api/v1/map/config`, `/api/v1/map/stations` (grid clustering for `zoom < 8` & `> 12` stations), `/api/v1/map/context`, `/api/v1/air-quality/current`, `/api/v1/stations/{station_id}`, `/api/v1/stations/{station_id}/observations`, `/api/v1/forecasts/air-quality`, `/api/v1/context/weather`, `/api/v1/context/fires`, `/api/v1/coverage`, `/api/v1/places/search`, `/api/v1/places/reverse`, `/api/v1/assistant/explain`.
+   - CPCB and OpenAQ ground-station lookups run concurrently under a shared bound. When CAMS cannot serve a daily summary, the first verified ground reading can be returned only as a station `observation`, with distance, freshness, and source limitations; it is never converted into a model forecast or official AQI.
    - Upgraded OpenAI Responses output validation to reject ungrounded numeric concentration claims not matching retrieved pollutants or verified evidence thresholds.
 5. **Clerk Primary Auth, Svix Webhooks, Saved Places & Account Deletion** ([auth.py](backend/app/security/auth.py), [webhooks.py](backend/app/routers/webhooks.py), [me.py](backend/app/routers/me.py), [supabase_store.py](backend/app/services/supabase_store.py))
    - Dual-issuer RS256/ES256 JWKS verification supporting Clerk (`sub` as `TEXT`, optional `azp` allowlist) alongside legacy Supabase JWT compatibility.
    - `POST /api/v1/webhooks/clerk` verifying Svix `v1,<b64>` HMAC-SHA256 + `+/-300s` replay guard and idempotent event handling.
    - `GET`/`POST`/`DELETE /api/v1/me/saved-places` and `DELETE /api/v1/me`.
+   - Browser pins remain local. Signed-in account places are requested separately, clear before a user change can expose a prior list, and remain conditional on the provisioned authenticated database/RLS path.
 6. **OpenAPI Contract & Staged PostGIS/Clerk-RLS Migration** ([openapi.yaml](contracts/openapi.yaml), [20261130000001_v7_clerk_postgis_multi_source.sql](supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.sql), [20261130000001_v7_clerk_postgis_multi_source.rollback.sql](supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.rollback.sql))
    - Synchronized OpenAPI spec (38 paths / 48 operations).
    - Staged PostGIS + GiST + `(select auth.jwt() ->> 'sub')` TEXT RLS policies and paired rollback script.

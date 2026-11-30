@@ -1,23 +1,29 @@
 # AIRWISE — India-First Urban Air Quality Decision Assistant
 
-AIRWISE helps residents, students/commuters, outdoor workers, caregivers, household cooks, and older adults translate ambient air-quality context into practical, affordable daily actions while clearly distinguishing modelled forecasts from ground-station observations and demo fixtures.
+AIRWISE helps residents, students/commuters, outdoor workers, caregivers, household cooks, and older adults translate source-attributed ambient air-quality context into practical daily actions. It keeps station observations, model forecasts, stale cache responses, and unavailable states distinct.
 
 ## Architecture
 - **GitHub:** Central private source repository & CI (`main` branch).
 - **Render (Frontend & Backend):** Single Blueprint (`render.yaml`) hosting both `airwise-api` (Python FastAPI) and `airwise-web` (React/Vite static site).
 - **Supabase (`xvwmvolauhtfslylvfmc`):** Authentication (PKCE), PostgreSQL, and RLS-protected persistent user history (`supabase/migrations/20261129000001_identity_history_schema.sql`).
-- **Live Data Source:** Open-Meteo Air Quality API (`CAMS Global`, ~45 km grid, 3-hourly base runs). Never labelled as a CPCB station observation or official Indian CPCB AQI.
-- **Fallback & Safety:** Bounded TTL cache -> stale-cache warning -> clearly labelled `DEMO — NOT LIVE DATA` fixture. Runtime AI explanations are disabled by default (`OPENAI_CHAT_ENABLED=false`) and never receive coordinates, profile data, or PII.
+- **Environmental sources:** CAMS model forecasts, CPCB/data.gov.in, and OpenAQ are separate adapters. NASA FIRMS is contextual satellite information only. None is relabelled as another source or as official CPCB AQI.
+- **Fallback & Safety:** A bounded TTL cache may be served with a stale warning. If a CAMS forecast is unavailable but a nearby verified ground station responds, the daily summary is explicitly returned as a station `observation`, never relabelled as a forecast or area-wide/official AQI; the model time-series endpoint remains unavailable. When no verified response is usable, the API returns an unavailable error and the UI shows no environmental reading; it never substitutes demo data in development or production. Runtime AI explanations are disabled by default (`OPENAI_CHAT_ENABLED=false`) and never receive coordinates, profile data, or PII.
 
 ## Local Development
 
-### Backend
+### Backend (PowerShell)
+
+Copy the template first and populate only credentials you are authorized to use. `DATA_GOV_IN_API_KEY`, `OPENAQ_API_KEY`, and `NASA_FIRMS_MAP_KEY` stay server-side; never put them in `VITE_*` variables.
+
 ```bash
-python3 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements.txt
-backend/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
-backend/.venv/bin/pytest backend/tests -c backend/pyproject.toml -v
+Copy-Item .env.example .env
+py -3.12 -m venv backend/.venv
+.\backend\.venv\Scripts\python -m pip install -r backend/requirements.txt
+.\backend\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+.\backend\.venv\Scripts\python -m pytest backend/tests -c backend/pyproject.toml -q
 ```
+
+The backend resolves the repository-level `.env` consistently whether it is started from the repository root or from `backend/`.
 
 ### Frontend
 ```bash
@@ -28,6 +34,17 @@ npm test
 npm run build
 npm run dev -- --host 0.0.0.0 --port 5173
 ```
+
+Set `VITE_DATA_MODE=live` and `VITE_API_BASE_URL=http://localhost:8000/api/v1` for local browser-to-backend requests. If the API base URL is absent or a provider fails, the UI intentionally shows an unavailable state and general, non-environmental preparedness guidance.
+
+## Verification
+
+- `GET /api/v1/health` distinguishes process liveness, readiness, and sanitized dependency status without probing providers or exposing credentials. Readiness requires a fresh CAMS response for the daily summary/forecast path; a map-only provider response is not enough.
+- `GET /api/v1/source-status` reports `loading`, `available`, `stale`, `disabled`, or `unavailable` source state; a configured provider remains `loading` until this process has verified a request. `demo` is test-only.
+- The summary path queries CPCB and OpenAQ concurrently with a bounded wait, so a slow official-feed page does not block a verified station response. CPCB pagination has a bounded raw-record window and exposes a coverage limitation if it truncates.
+- Explore shows separately attributed nearby station concentrations and optional NASA FIRMS satellite context; hotspots are never presented as AQI or proof of causation. Account-saved places require the authenticated backend and migration to be provisioned before they can persist across devices.
+- Local Learning is a curated source library backed by the application evidence catalog; its review checkboxes persist only on the current browser.
+- Production deployment and managed-service provisioning require explicit operator action in Render/Supabase/Clerk. See `coordination/USER_CONNECTION_GUIDE.md`.
 
 ## Deployment (Render Blueprint)
 See `coordination/USER_CONNECTION_GUIDE.md` for step-by-step Render, Supabase migration/SMTP/RLS, and verification instructions.

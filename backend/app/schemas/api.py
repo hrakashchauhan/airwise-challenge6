@@ -11,6 +11,7 @@ PollutantName = Literal["pm2_5", "pm10", "no2", "o3", "so2", "co"]
 AirRecordType = Literal["observation", "forecast", "model_estimate", "demo"]
 ForecastRecordType = Literal["forecast", "model_estimate", "demo"]
 PlanRecordType = Literal["observation", "forecast", "model_estimate", "demo", "unknown"]
+PlanInputRecordType = Literal["observation", "forecast", "model_estimate", "demo", "unknown"]
 QualityStatus = Literal["valid", "stale", "partial", "suspect", "unavailable", "demo"]
 DataKind = Literal["station_observation", "model_forecast", "model_estimate", "demo_fixture"]
 PersonaType = Literal[
@@ -42,7 +43,8 @@ GoalType = Literal[
 TimeOfDay = Literal["morning", "midday", "evening", "night"]
 EffortLevel = Literal["low", "medium", "high"]
 ActionPriority = Literal["high", "medium", "low"]
-SourceHealthStatus = Literal["available", "stale", "disabled", "unavailable", "demo"]
+SourceHealthStatus = Literal["available", "stale", "disabled", "unavailable", "loading", "demo"]
+HealthDependencyStatus = Literal["healthy", "degraded", "unavailable", "not_configured", "loading"]
 ActionStatus = Literal["saved", "started", "completed", "not_feasible", "dismissed"]
 ActionReasonCode = Literal["time", "cost", "access", "work_constraint", "not_relevant", "other"]
 TrendDirection = Literal["increasing", "decreasing", "stable", "insufficient_data", "not_comparable"]
@@ -72,11 +74,34 @@ def _validate_finite(
     return float(value)
 
 
+class HealthDependency(BaseModel):
+    """Sanitized, non-probing dependency state for public health reporting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: HealthDependencyStatus
+    note: str
+
+
+class HealthDependencies(BaseModel):
+    """Independent dependency state; liveness does not imply any of these are healthy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    database: HealthDependency
+    authentication: HealthDependency
+    providers: HealthDependency
+
+
 class HealthResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # Retained for backwards compatibility. It only expresses process liveness.
     status: Literal["ok"]
     api_version: str
+    liveness: Literal["healthy"]
+    readiness: Literal["ready", "degraded"]
+    dependencies: HealthDependencies
 
 
 class LocationInfo(BaseModel):
@@ -195,7 +220,9 @@ class PlanRequest(BaseModel):
     budget_preference: BudgetPreference
     routine: list[RoutineActivity] = Field(default_factory=list)
     indoor_context: IndoorContext | None = None
-    air_record_type: AirRecordType | None = None
+    # "unknown" represents a user-context-only plan, never an environmental
+    # observation or forecast returned by AirSummary.
+    air_record_type: PlanInputRecordType | None = None
     pollutants: list[PollutantValue] = Field(default_factory=list)
     quality_status: QualityStatus | None = None
     source_name: str | None = Field(default=None, max_length=160)

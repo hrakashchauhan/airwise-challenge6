@@ -169,6 +169,8 @@ class GlobalRateBudget:
 @dataclass
 class AdapterHealth:
     provider: str
-    status: Literal["available", "stale", "disabled", "unavailable"]
+    # `loading` means configuration is present but this process has not yet
+    # verified a request.  It deliberately does not imply upstream reachability.
+    status: Literal["available", "stale", "disabled", "unavailable", "loading"]
     last_success_at: datetime | None = None
     note: str | None = None

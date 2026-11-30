@@ -16,6 +16,7 @@ export type CanonicalRoute =
   | 'explore'
   | 'plan'
   | 'trends'
+  | 'learning'
   | 'saved'
   | 'alerts'
   | 'settings'
@@ -37,6 +38,7 @@ const ROUTE_TITLES: Record<CanonicalRoute, string> = {
   explore: 'Explore Locations & Airshed Map — AIRWISE',
   plan: 'Daily Plan & Household Air — AIRWISE',
   trends: 'Forecast Trajectory & Saved History — AIRWISE',
+  learning: 'Local Learning - AIRWISE',
   saved: 'Saved Places — AIRWISE',
   alerts: 'Alerts & Notification Status — AIRWISE',
   settings: 'Account, Appearance & Privacy — AIRWISE',
@@ -61,6 +63,9 @@ export function resolveCanonicalRoute(pathname: string): CanonicalRoute {
     case '/trends':
     case '/history':
       return 'trends';
+    case '/learning':
+    case '/learn':
+      return 'learning';
     case '/saved':
       return 'saved';
     case '/alerts':

@@ -16,6 +16,9 @@ const PlanPage = lazy(() =>
 const TrendsHistoryPage = lazy(() =>
   import('../pages/TrendsHistoryPage').then((m) => ({ default: m.TrendsHistoryPage })),
 );
+const LocalLearningPage = lazy(() =>
+  import('../pages/LocalLearningPage').then((m) => ({ default: m.LocalLearningPage })),
+);
 const SavedAlertsPage = lazy(() =>
   import('../pages/SavedAlertsPage').then((m) => ({ default: m.SavedAlertsPage })),
 );
@@ -50,6 +53,8 @@ function ActiveRouteView() {
         return <PlanPage />;
       case 'trends':
         return <TrendsHistoryPage />;
+      case 'learning':
+        return <LocalLearningPage />;
       case 'saved':
       case 'alerts':
         return <SavedAlertsPage />;

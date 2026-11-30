@@ -1,6 +1,7 @@
 """Air-quality retrieval orchestration with strict source separation and zero production demo fallback."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -13,6 +14,7 @@ from app.adapters.openaq_v3 import OpenAQLocationRecord, OpenAQv3Adapter
 from app.adapters.places_geocoder import PlacesGeocoderAdapter
 from app.adapters.provider_registry import build_source_status_items
 from app.config import Settings
+from app.data.city_presets import resolve_coarse_display_name
 from app.data.demo_fixtures import build_demo_forecast, build_demo_summary
 from app.errors import APIError
 from app.logging_utils import emit_event
@@ -23,6 +25,7 @@ from app.schemas.api import (
     LocationInfo,
     MapStationItem,
     PollutantValue,
+    SourceMetadata,
     SourceStatusResponse,
     WeatherContextSnapshot,
 )
@@ -172,9 +175,11 @@ class AirService:
             stale_ttl_seconds=settings.cache_stale_ttl_seconds,
         )
         cams_enabled = self._is_cams_enabled()
-        initial_status = "disabled" if not cams_enabled else "available"
+        # A configured adapter is not a verified live provider until this
+        # process has completed a successful request.
+        initial_status = "disabled" if not cams_enabled else "loading"
         initial_note = (
-            "Configured: Open-Meteo CAMS Global coarse (~45 km, 3-hourly) non-commercial model forecast."
+            "Configured; awaiting first verified Open-Meteo CAMS Global forecast request."
             if cams_enabled
             else (
                 "Test-only fixture mode active (APP_ENV=test)."
@@ -251,14 +256,14 @@ class AirService:
                 "Verified air-quality source is temporarily unavailable and demo fallback is disabled.",
             ) from exc
 
-    async def get_air_summary(
+    async def _get_cams_summary(
         self,
         latitude: float,
         longitude: float,
         *,
         request_id: str | None = None,
     ) -> AirSummary:
-        """Retrieve modelled summary or stale cached summary; test fixtures allowed only when APP_ENV=test."""
+        """Return only the CAMS summary path (or an explicit source error)."""
         dataset, is_stale, fallback_reason = await self._resolve_cams_dataset(
             latitude,
             longitude,
@@ -279,6 +284,257 @@ class AirService:
                 }
             )
         return summary
+
+    async def _load_cpcb_ground_stations(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        radius_km: float,
+    ) -> tuple[list[MapStationItem], str | None, list[str]]:
+        """Fetch a bounded CPCB candidate set without masking provider errors."""
+        try:
+            cpcb_hits, stale = await self._cpcb_adapter.find_nearest_stations(
+                latitude=latitude,
+                longitude=longitude,
+                max_km=radius_km,
+                limit=5,
+            )
+            candidates = [cpcb_record_to_map_station(station) for station, _distance in cpcb_hits]
+            stations = [station for station in candidates if any(p.value is not None for p in station.pollutants)]
+            limitations = (
+                ["Some nearby CPCB station records contained no supported pollutant concentration."]
+                if len(stations) < len(candidates)
+                else []
+            )
+            if self._cpcb_adapter.last_fetch_was_truncated:
+                limitations.append(
+                    "CPCB query reached its bounded raw-record window; stations outside that window may be omitted."
+                )
+            return stations, "cpcb_ogd" + (" (stale)" if stale else ""), limitations
+        except (APIError, UpstreamAdapterError) as exc:
+            return [], None, [f"CPCB data.gov.in unavailable: {getattr(exc, 'message', str(exc))}"]
+
+    async def _load_openaq_ground_stations(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        radius_km: float,
+    ) -> tuple[list[MapStationItem], str | None, list[str]]:
+        """Fetch actual latest OpenAQ readings for only the closest few monitors."""
+        try:
+            openaq_hits, stale = await self._openaq_adapter.fetch_locations_near(
+                latitude=latitude,
+                longitude=longitude,
+                radius_m=min(int(radius_km * 1000), 25000),
+                limit=8,
+            )
+            nearest_locations = sorted(
+                openaq_hits,
+                key=lambda location: haversine_km(latitude, longitude, location.latitude, location.longitude),
+            )[:3]
+            limitations: list[str] = []
+            if len(openaq_hits) > len(nearest_locations):
+                limitations.append(
+                    f"Showing latest OpenAQ values for the nearest {len(nearest_locations)} of {len(openaq_hits)} nearby locations."
+                )
+
+            details = await asyncio.gather(
+                *(self._openaq_adapter.fetch_location_detail(location.openaq_location_id) for location in nearest_locations),
+                return_exceptions=True,
+            )
+            stations: list[MapStationItem] = []
+            for location, detail in zip(nearest_locations, details, strict=True):
+                if isinstance(detail, BaseException):
+                    limitations.append(
+                        f"OpenAQ latest values unavailable for {location.station_name}: {getattr(detail, 'message', str(detail))}"
+                    )
+                    continue
+                station = openaq_record_to_map_station(detail)
+                if not any(p.value is not None for p in station.pollutants):
+                    limitations.append(
+                        f"OpenAQ returned station metadata for {station.name}, but no supported latest concentration."
+                    )
+                    continue
+                stations.append(station)
+            return stations, "openaq_v3" + (" (stale)" if stale else ""), limitations
+        except (APIError, UpstreamAdapterError) as exc:
+            return [], None, [f"OpenAQ v3 unavailable: {getattr(exc, 'message', str(exc))}"]
+
+    async def _nearby_ground_stations(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        radius_km: float = 50.0,
+        prefer_first_verified: bool = False,
+    ) -> tuple[list[MapStationItem], list[str], list[str]]:
+        """Load bounded, source-labelled ground readings near a requested point.
+
+        A sluggish CPCB call must not hold a verified OpenAQ observation hostage.
+        For the daily summary we return the first actual source response; for
+        the richer Explore payload we allow both configured providers a short,
+        shared deadline and label a source that did not finish.
+        """
+        tasks: dict[asyncio.Task[tuple[list[MapStationItem], str | None, list[str]]], str] = {}
+        limitations: list[str] = []
+        if self._openaq_adapter.is_configured():
+            task = asyncio.create_task(self._load_openaq_ground_stations(latitude, longitude, radius_km=radius_km))
+            tasks[task] = "OpenAQ v3"
+        else:
+            limitations.append("OpenAQ v3 feed unconfigured or disabled.")
+        if self._cpcb_adapter.is_configured():
+            task = asyncio.create_task(self._load_cpcb_ground_stations(latitude, longitude, radius_km=radius_km))
+            tasks[task] = "CPCB data.gov.in"
+        else:
+            limitations.append("Official CPCB data.gov.in feed unconfigured; no official Indian NAQI station feed queried.")
+
+        stations: list[MapStationItem] = []
+        sources_used: list[str] = []
+        if not tasks:
+            return stations, sources_used, limitations
+
+        async def collect(done: set[asyncio.Task[tuple[list[MapStationItem], str | None, list[str]]]]) -> None:
+            for task in done:
+                label = tasks[task]
+                try:
+                    provider_stations, source_used, provider_limitations = task.result()
+                except Exception as exc:  # Defensive boundary for a provider task.
+                    limitations.append(f"{label} lookup failed: {exc}")
+                    continue
+                stations.extend(provider_stations)
+                limitations.extend(provider_limitations)
+                if source_used:
+                    sources_used.append(source_used)
+
+        timeout_seconds = min(max(2.0, self._settings.upstream_timeout_seconds + 1.0), 12.0)
+        if prefer_first_verified:
+            pending = set(tasks)
+            deadline = asyncio.get_running_loop().time() + timeout_seconds
+            while pending:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    limitations.extend(f"{tasks[task]} lookup did not finish within the bounded wait." for task in pending)
+                    break
+                done, pending = await asyncio.wait(
+                    pending,
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    limitations.extend(f"{tasks[task]} lookup did not finish within the bounded wait." for task in pending)
+                    break
+                await collect(done)
+                if stations:
+                    limitations.extend(f"{tasks[task]} lookup was not needed after a verified source responded." for task in pending)
+                    break
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        else:
+            done, pending = await asyncio.wait(set(tasks), timeout=timeout_seconds)
+            await collect(done)
+            for task in pending:
+                limitations.append(f"{tasks[task]} lookup did not finish within the bounded wait.")
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
+        freshness_rank = {"fresh": 0, "delayed": 1, "unknown": 2, "stale": 3}
+        stations.sort(
+            key=lambda station: (
+                freshness_rank.get(station.freshness, 2),
+                haversine_km(latitude, longitude, station.latitude, station.longitude),
+            )
+        )
+        return stations, sources_used, limitations
+
+    async def _ground_observation_summary(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        forecast_error: APIError,
+    ) -> AirSummary | None:
+        """Build a truthful nearest-station summary when the model is unavailable."""
+        stations, _sources_used, limitations = await self._nearby_ground_stations(
+            latitude,
+            longitude,
+            prefer_first_verified=True,
+        )
+        if not stations:
+            return None
+
+        station = stations[0]
+        distance_km = haversine_km(latitude, longitude, station.latitude, station.longitude)
+        quality_status = "stale" if station.freshness == "stale" else "valid"
+        if station.observed_at is None or station.freshness == "unknown":
+            quality_status = "partial"
+        if any(p.quality_note == "suspect" for p in station.pollutants):
+            quality_status = "suspect"
+
+        return AirSummary(
+            location=LocationInfo(
+                latitude=round(latitude, 4),
+                longitude=round(longitude, 4),
+                display_name=resolve_coarse_display_name(latitude, longitude),
+            ),
+            record_type="observation",
+            source=SourceMetadata(
+                provider=station.provider,
+                source_name=f"{station.name} — {station.agency}",
+                data_kind="station_observation",
+                source_url=station.source_url,
+                licence_note="Nearest reported ground-station concentration; not an area-wide model forecast or a substituted CPCB AQI.",
+            ),
+            retrieved_at=datetime.now(timezone.utc),
+            valid_time=station.observed_at,
+            pollutants=station.pollutants,
+            quality_status=quality_status,
+            limitations=[
+                f"Modelled forecast unavailable: {forecast_error.message}",
+                f"Nearest verified station is {round(distance_km, 1)} km from the requested coordinates; readings are station-specific.",
+                *(
+                    ["The station did not report an observation timestamp; freshness cannot be verified."]
+                    if station.observed_at is None or station.freshness == "unknown"
+                    else []
+                ),
+                *(
+                    ["Original station timestamp is stale; no newer value was substituted."]
+                    if station.freshness == "stale"
+                    else []
+                ),
+                *limitations,
+            ],
+        )
+
+    async def get_air_summary(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        request_id: str | None = None,
+    ) -> AirSummary:
+        """Return CAMS context or a clearly labelled nearest real ground observation.
+
+        A production source failure never becomes a fixture.  If CAMS cannot
+        serve the requested point, a verified CPCB/OpenAQ concentration may be
+        useful for the daily screen, but it retains observation provenance and
+        station-specific limitations.
+        """
+        try:
+            return await self._get_cams_summary(latitude, longitude, request_id=request_id)
+        except APIError as forecast_error:
+            ground_summary = await self._ground_observation_summary(
+                latitude,
+                longitude,
+                forecast_error=forecast_error,
+            )
+            if ground_summary is not None:
+                return ground_summary
+            raise
 
     async def get_air_forecast(
         self,
@@ -318,44 +574,17 @@ class AirService:
         request_id: str | None = None,
     ) -> CurrentAirQualityResponse:
         """Return multi-source air quality with ground observations strictly separated from model forecasts."""
-        stations: list[MapStationItem] = []
-        sources_used: list[str] = []
-        limitations: list[str] = []
-
-        place = await self._geocoder_adapter.reverse_geocode(latitude=latitude, longitude=longitude)
-
-        if self._cpcb_adapter.is_configured():
-            try:
-                cpcb_hits, stale = await self._cpcb_adapter.find_nearest_stations(
-                    latitude=latitude,
-                    longitude=longitude,
-                    max_km=radius_km,
-                    limit=5,
-                )
-                stations.extend(cpcb_record_to_map_station(st) for st, _ in cpcb_hits)
-                sources_used.append("cpcb_ogd" + (" (stale)" if stale else ""))
-            except UpstreamAdapterError as exc:
-                limitations.append(f"CPCB data.gov.in unavailable: {exc.message}")
-        else:
-            limitations.append("Official CPCB data.gov.in feed unconfigured; no official Indian NAQI station feed queried.")
-
-        if self._openaq_adapter.is_configured():
-            try:
-                oaq_hits, stale = await self._openaq_adapter.fetch_locations_near(
-                    latitude=latitude,
-                    longitude=longitude,
-                    radius_m=min(int(radius_km * 1000), 25000),
-                    limit=8,
-                )
-                for loc in oaq_hits:
-                    stations.append(openaq_record_to_map_station(loc))
-                sources_used.append("openaq_v3" + (" (stale)" if stale else ""))
-            except UpstreamAdapterError as exc:
-                limitations.append(f"OpenAQ v3 unavailable: {exc.message}")
-        else:
-            limitations.append("OpenAQ v3 feed unconfigured or disabled.")
-
-        stations.sort(key=lambda s: haversine_km(latitude, longitude, s.latitude, s.longitude))
+        stations, sources_used, limitations = await self._nearby_ground_stations(
+            latitude,
+            longitude,
+            radius_km=radius_km,
+        )
+        display_name: str | None = None
+        try:
+            place = await self._geocoder_adapter.reverse_geocode(latitude=latitude, longitude=longitude)
+            display_name = place.short_name
+        except (APIError, UpstreamAdapterError) as exc:
+            limitations.append(f"Location label unavailable: {getattr(exc, 'message', str(exc))}")
         nearest = stations[0] if stations else None
 
         computed_cpcb_aqi: int | None = None
@@ -375,7 +604,9 @@ class AirService:
 
         model_ctx: AirSummary | None = None
         try:
-            model_ctx = await self.get_air_summary(latitude, longitude, request_id=request_id)
+            # Keep this field semantically model-only. `get_air_summary` can
+            # legitimately return a station observation when CAMS is down.
+            model_ctx = await self._get_cams_summary(latitude, longitude, request_id=request_id)
             sources_used.append(model_ctx.source.provider)
         except APIError as exc:
             limitations.append(f"Modelled forecast unavailable: {exc.message}")
@@ -413,7 +644,7 @@ class AirService:
             source_status=",".join(sources_used) if sources_used else "partial",
         )
         return CurrentAirQualityResponse(
-            location=LocationInfo(latitude=latitude, longitude=longitude, display_name=place.short_name),
+            location=LocationInfo(latitude=latitude, longitude=longitude, display_name=display_name),
             ground_observations=stations[:12],
             nearest_station=nearest,
             computed_cpcb_aqi=computed_cpcb_aqi,

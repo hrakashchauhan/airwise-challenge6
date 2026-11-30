@@ -33,10 +33,10 @@ export function ProvenanceBadge({ summary }: { summary: AirSummary }) {
 
 export function PollutantStrip({
   pollutants,
-  isDemo,
+  isUnavailable,
 }: {
   pollutants: Pollutant[];
-  isDemo?: boolean;
+  isUnavailable?: boolean;
 }) {
   if (pollutants.length === 0) {
     return (
@@ -45,11 +45,11 @@ export function PollutantStrip({
           <Icon name="info" size={18} />
           <div>
             <strong style={{ display: 'block', fontSize: 'var(--text-body-sm)' }}>
-              {isDemo ? 'No measurements in demo mode' : 'No pollutant readings returned'}
+              {isUnavailable ? 'No current environmental reading' : 'No pollutant readings returned'}
             </strong>
             <span className="text-secondary" style={{ fontSize: 'var(--text-label)' }}>
-              {isDemo
-                ? 'Switch to Live API mode when connected to load verified pollutant concentrations.'
+              {isUnavailable
+                ? 'No verified environmental source returned a usable reading for this location. Missing values are never shown as zero.'
                 : 'The active source did not report numeric values for this interval. Missing values are never shown as zero.'}
             </span>
           </div>

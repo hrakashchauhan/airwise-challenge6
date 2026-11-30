@@ -77,7 +77,7 @@ class PlacesGeocoderAdapter:
             )
         return AdapterHealth(
             provider=self.provider_name,
-            status="available",
+            status="available" if self._last_success_at else "loading",
             last_success_at=self._last_success_at,
             note=self._last_note,
         )

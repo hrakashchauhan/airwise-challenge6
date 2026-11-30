@@ -12,14 +12,12 @@ const SUGGESTED_QUESTIONS = [
 
 export function EvidenceExplainerDrawer({
   city,
-  mode,
   liveConfigured,
   persona,
   budget,
   defaultExpanded = false,
 }: {
   city: City;
-  mode: 'live' | 'demo';
   liveConfigured: boolean;
   persona: PersonaCode;
   budget: BudgetCode;
@@ -39,16 +37,16 @@ export function EvidenceExplainerDrawer({
     setErrorMsg('');
     setResult(null);
 
-    if (!liveConfigured || mode === 'demo') {
+    if (!liveConfigured) {
       setResult({
         answer:
-          'Demo mode has no verified local readings, so AIRWISE cannot give location-specific concentration guidance. For household ventilation, weigh whether indoor smoke or cooking fumes are present alongside outdoor conditions—there is no universal open-or-close rule.',
+          'The AIRWISE API is not configured, so there is no verified local environmental reading to explain. For household ventilation, weigh indoor smoke or cooking fumes alongside outdoor conditions—there is no universal open-or-close rule.',
         evidence_ids: ['E003', 'E011'],
         limitations: [
-          'DEMO — NOT LIVE DATA. Connect Live API mode for location-contextualised source explanations.',
+          'This explanation is general evidence guidance, not location-specific concentration advice.',
         ],
         ai_enabled: false,
-        fallback_reason: 'demo_mode',
+        fallback_reason: 'api_not_configured',
       });
       setAsking(false);
       return;

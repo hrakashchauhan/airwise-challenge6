@@ -6,7 +6,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -77,6 +77,7 @@ class OpenMeteoWeatherAdapter:
         )
         self._breaker = ProviderCircuitBreaker(failure_threshold=3, cooldown_seconds=60.0)
         self._last_success_at: datetime | None = None
+        self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
         self._last_note: str = self._initial_note()
 
     def _initial_note(self) -> str:
@@ -92,11 +93,11 @@ class OpenMeteoWeatherAdapter:
     def health(self) -> AdapterHealth:
         if not self.is_configured():
             return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
-        if self._breaker.is_open():
+        if self._breaker.is_open() and self._result_status != "stale":
             return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
         return AdapterHealth(
             provider=self.provider_name,
-            status="available" if self._last_success_at else "unavailable",
+            status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
         )
@@ -113,7 +114,10 @@ class OpenMeteoWeatherAdapter:
         if self._breaker.is_open():
             stale = await self._cache.get(key, allow_stale=True)
             if stale is not None:
+                self._result_status = "stale"
+                self._last_note = "Serving cached Open-Meteo weather context while the upstream circuit is open."
                 return stale.value, True
+            self._result_status = "unavailable"
             raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "Open-Meteo Weather circuit breaker open.")
 
         try:
@@ -121,12 +125,15 @@ class OpenMeteoWeatherAdapter:
             await self._cache.set(key, dataset)
             self._breaker.record_success()
             self._last_success_at = dataset.retrieved_at
+            self._result_status = "available"
             self._last_note = "Served Open-Meteo meteorological dispersal context."
             return dataset, False
         except UpstreamAdapterError:
             self._breaker.record_failure()
+            self._result_status = "unavailable"
             stale = await self._cache.get(key, allow_stale=True)
             if stale is not None:
+                self._result_status = "stale"
                 self._last_note = "Serving stale Open-Meteo weather context after upstream interruption."
                 return stale.value, True
             raise

@@ -2350,12 +2350,64 @@ components:
         api_version:
           type: string
           title: Api Version
+        liveness:
+          type: string
+          const: healthy
+          title: Liveness
+        readiness:
+          type: string
+          enum:
+          - ready
+          - degraded
+          title: Readiness
+        dependencies:
+          $ref: '#/components/schemas/HealthDependencies'
       additionalProperties: false
       type: object
       required:
       - status
       - api_version
+      - liveness
+      - readiness
+      - dependencies
       title: HealthResponse
+    HealthDependencies:
+      description: Independent dependency state; liveness does not imply any of these are healthy.
+      properties:
+        database:
+          $ref: '#/components/schemas/HealthDependency'
+        authentication:
+          $ref: '#/components/schemas/HealthDependency'
+        providers:
+          $ref: '#/components/schemas/HealthDependency'
+      additionalProperties: false
+      type: object
+      required:
+      - database
+      - authentication
+      - providers
+      title: HealthDependencies
+    HealthDependency:
+      description: Sanitized, non-probing dependency state for public health reporting.
+      properties:
+        status:
+          type: string
+          enum:
+          - healthy
+          - degraded
+          - unavailable
+          - not_configured
+          - loading
+          title: Status
+        note:
+          type: string
+          title: Note
+      additionalProperties: false
+      type: object
+      required:
+      - status
+      - note
+      title: HealthDependency
     HistoryReportResponse:
       properties:
         report_kind:
@@ -3082,6 +3134,7 @@ components:
             - forecast
             - model_estimate
             - demo
+            - unknown
           - type: 'null'
           title: Air Record Type
         pollutants:
@@ -3643,6 +3696,7 @@ components:
           - stale
           - disabled
           - unavailable
+          - loading
           - demo
           title: Status
         last_success_at:

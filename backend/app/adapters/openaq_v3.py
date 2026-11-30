@@ -121,6 +121,7 @@ class OpenAQv3Adapter:
         # OpenAQ public API key tier defaults around 60 requests / minute.
         self._budget = GlobalRateBudget(max_calls=55, window_seconds=60.0)
         self._last_success_at: datetime | None = None
+        self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
         self._last_note: str = self._initial_note()
 
     def _initial_note(self) -> str:
@@ -136,11 +137,11 @@ class OpenAQv3Adapter:
     def health(self) -> AdapterHealth:
         if not self._enabled or not self._api_key:
             return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
-        if self._breaker.is_open():
+        if self._breaker.is_open() and self._result_status != "stale":
             return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
         return AdapterHealth(
             provider=self.provider_name,
-            status="available" if self._last_success_at else "unavailable",
+            status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
         )
@@ -168,15 +169,18 @@ class OpenAQv3Adapter:
                         await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
                         continue
                     self._breaker.record_failure()
+                    self._result_status = "unavailable"
                     self._last_note = "OpenAQ v3 request timed out."
                     raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
                 except httpx.HTTPError as exc:
                     self._breaker.record_failure()
+                    self._result_status = "unavailable"
                     self._last_note = "OpenAQ v3 network request failed."
                     raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
 
                 if response.status_code in (401, 403):
                     self._breaker.record_failure()
+                    self._result_status = "unavailable"
                     self._last_note = "OpenAQ v3 rejected API key."
                     raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
                 if response.status_code == 404:
@@ -190,9 +194,12 @@ class OpenAQv3Adapter:
                         await asyncio.sleep(delay)
                         continue
                     self._breaker.record_failure()
+                    self._result_status = "unavailable"
                     self._last_note = f"OpenAQ v3 returned HTTP {response.status_code}."
                     raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
                 if response.status_code >= 400:
+                    self._breaker.record_failure()
+                    self._result_status = "unavailable"
                     self._last_note = f"OpenAQ v3 rejected query with HTTP {response.status_code}."
                     raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", self._last_note)
 
@@ -200,16 +207,20 @@ class OpenAQv3Adapter:
                     payload = response.json()
                 except ValueError as exc:
                     self._breaker.record_failure()
+                    self._result_status = "unavailable"
                     raise UpstreamAdapterError("UPSTREAM_INVALID_JSON", "OpenAQ v3 returned invalid JSON.") from exc
 
                 if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
                     self._breaker.record_failure()
+                    self._result_status = "unavailable"
                     raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "OpenAQ v3 payload missing 'results' list.")
 
                 self._breaker.record_success()
                 self._last_success_at = datetime.now(timezone.utc)
+                self._result_status = "available"
                 return payload
 
+        self._result_status = "unavailable"
         raise UpstreamAdapterError("UPSTREAM_ERROR", "OpenAQ v3 request failed.")
 
     async def fetch_locations_in_bbox(
@@ -238,6 +249,7 @@ class OpenAQv3Adapter:
         except UpstreamAdapterError:
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                self._result_status = "stale"
                 return stale.value, True
             raise
 
@@ -269,6 +281,7 @@ class OpenAQv3Adapter:
         except UpstreamAdapterError:
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
+                self._result_status = "stale"
                 return stale.value, True
             raise
 

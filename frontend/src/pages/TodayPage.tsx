@@ -28,7 +28,6 @@ export function TodayPage() {
   const { t } = useTheme();
   const {
     city,
-    mode,
     liveConfigured,
     welcomeVisible,
     summary,
@@ -50,7 +49,7 @@ export function TodayPage() {
     addDevicePlace,
   } = useAir();
 
-  const isDemo = summary.record_type === 'demo' || summary.quality_status === 'demo';
+  const isUnavailable = summary.record_type === 'unknown' || summary.quality_status === 'unavailable';
   const primary = selectPrimaryPollutant(summary.pollutants);
   const band = classifyConcentrationBand(summary);
   const freshness = evaluateFreshness(summary);
@@ -189,7 +188,7 @@ export function TodayPage() {
                         color: 'var(--color-text-secondary)',
                       }}
                     >
-                      {isDemo ? 'No measurements in demo mode' : 'No verified numeric reading'}
+                      {isUnavailable ? 'No current environmental reading' : 'No verified numeric reading'}
                     </span>
                   </div>
                 )}
@@ -207,14 +206,14 @@ export function TodayPage() {
                 <span>
                   {summary.record_type === 'observation'
                     ? 'Showing station pollutant concentrations in μg/m³. Official CPCB National AQI requires verified 24h/8h multi-pollutant station sub-indices.'
-                    : isDemo
-                      ? 'Demo fixture contains no AQI or concentration readings.'
+                    : isUnavailable
+                      ? 'No official AQI or concentration reading is available for this location right now.'
                       : 'Official Indian CPCB National AQI is not reported by regional model forecasts. Values above are modelled μg/m³ concentrations.'}
                 </span>
               </div>
             </div>
 
-            <PollutantStrip pollutants={summary.pollutants} isDemo={isDemo} />
+            <PollutantStrip pollutants={summary.pollutants} isUnavailable={isUnavailable} />
           </>
         )}
 
@@ -236,6 +235,8 @@ export function TodayPage() {
             type="button"
             className="btn btn--sm btn--secondary"
             onClick={() => void saveCurrentAirCheck()}
+            disabled={isUnavailable}
+            title={isUnavailable ? 'A verified environmental reading is required before this can be saved.' : undefined}
           >
             <Icon name="check" size={14} />
             <span>{t.todaySaveCheck}</span>
@@ -253,8 +254,8 @@ export function TodayPage() {
                 <span className="eyebrow">YOUR DAY, UNDERSTOOD</span>
                 <h2 id="next-actions-heading">{t.todayNextActionsHeading}</h2>
                 <p>
-                  {isDemo
-                    ? 'General preparedness steps—not triggered by live local measurements.'
+                  {isUnavailable
+                    ? 'General preparedness steps—not triggered by a current local environmental measurement.'
                     : `Selected deterministically (${plan.rule_version}) for your ${persona.replaceAll(
                         '_',
                         ' ',
@@ -321,8 +322,8 @@ export function TodayPage() {
               />
             ) : (
               <p className="text-secondary" style={{ fontSize: 'var(--text-body-sm)' }}>
-                {isDemo
-                  ? 'Hourly forecast curves appear here when Live API mode is active. Model forecasts represent broad ~45 km regional grids rather than street-level readings.'
+                {isUnavailable
+                  ? 'No forecast series is available for this location. Model forecasts, when available, represent broad ~45 km regional grids rather than street-level readings.'
                   : 'No 24-hour forecast series was returned for this location.'}
               </p>
             )}
@@ -375,7 +376,6 @@ export function TodayPage() {
           {/* Secondary Grounded Explainer (Replaces chatbot tab) */}
           <EvidenceExplainerDrawer
             city={city}
-            mode={mode}
             liveConfigured={liveConfigured}
             persona={persona}
             budget={budget}

@@ -12,9 +12,13 @@ import type {
   CloudPlanItem,
   CloudPreferences,
   CloudProfile,
+  CloudSavedPlace,
   CoverageReportResponse,
+  CurrentAirQualityResponse,
+  FireHotspotsResponse,
   ForecastResponse,
   GoalCode,
+  HealthResponse,
   HistoryReport,
   IndoorContextState,
   PlanResponse,
@@ -256,7 +260,7 @@ async function authenticatedRequest<T>(
 
 export const api = {
   health: (signal?: AbortSignal) =>
-    rawRequest<{ status: 'ok'; api_version: string }>(
+    rawRequest<HealthResponse>(
       '/api/v1/health',
       {},
       { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
@@ -270,6 +274,18 @@ export const api = {
   forecast: (lat: number, lon: number, hours: 24 | 48 | 72 = 24, signal?: AbortSignal) =>
     rawRequest<ForecastResponse>(
       `/api/v1/air/forecast?latitude=${lat}&longitude=${lon}&hours=${hours}`,
+      {},
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
+    ),
+  currentAir: (lat: number, lon: number, signal?: AbortSignal) =>
+    rawRequest<CurrentAirQualityResponse>(
+      `/api/v1/air-quality/current?latitude=${lat}&longitude=${lon}`,
+      {},
+      { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
+    ),
+  fires: (bbox: string, signal?: AbortSignal) =>
+    rawRequest<FireHotspotsResponse>(
+      `/api/v1/context/fires?bbox=${encodeURIComponent(bbox)}&days=1&limit=20`,
       {},
       { timeoutMs: API_TIMEOUTS_MS.defaultGet, retryOnTransientGet: true, signal },
     ),
@@ -474,61 +490,116 @@ export const api = {
         API_TIMEOUTS_MS.authenticatedWrite,
         signal,
       ),
+    listSavedPlaces: (signal?: AbortSignal) =>
+      authenticatedRequest<{ items: CloudSavedPlace[]; total: number }>(
+        '/api/v1/me/saved-places',
+        { method: 'GET' },
+        API_TIMEOUTS_MS.authenticatedWrite,
+        signal,
+      ),
+    createSavedPlace: (body: {
+      label: string;
+      latitude: number;
+      longitude: number;
+      admin_area?: string | null;
+      country_code?: string | null;
+      notes?: string | null;
+    }) =>
+      authenticatedRequest<CloudSavedPlace>('/api/v1/me/saved-places', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    deleteSavedPlace: (id: string) =>
+      authenticatedRequest<{ deleted: boolean; id: string }>(
+        `/api/v1/me/saved-places/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+      ),
   },
 };
 
-export function demoSummary(city: string, lat: number, lon: number): AirSummary {
+/**
+ * A truthful client-side placeholder for an unavailable environmental request.
+ * It deliberately carries no measurements and is never a demo/data fallback.
+ */
+export function unavailableSummary(city: string, lat: number, lon: number, reason?: string): AirSummary {
   return {
     location: { latitude: lat, longitude: lon, display_name: city },
-    record_type: 'demo',
+    record_type: 'unknown',
     source: {
       provider: 'AIRWISE',
-      source_name: 'Illustrative demo fixture',
-      data_kind: 'demo_fixture',
+      source_name: 'AIRWISE environmental data availability',
+      data_kind: 'unavailable',
       model_name: null,
       grid_resolution_km: null,
       time_step_hours: null,
-      licence_note: 'Synthetic example only',
+      licence_note: 'No environmental source response is being displayed.',
     },
     retrieved_at: new Date().toISOString(),
     valid_time: null,
-    quality_status: 'demo',
+    quality_status: 'unavailable',
     pollutants: [],
     limitations: [
-      'DEMO — NOT LIVE DATA. No pollutant measurements are shown.',
-      'Choose live mode and connect the AIRWISE API to load verified data.',
+      reason || 'No verified environmental observation or model output is available for this location.',
       'A city-centre selection is approximate and cannot describe street-level conditions.',
     ],
   };
 }
 
-export function demoPlan(type: 'demo' | 'unknown' = 'demo'): PlanResponse {
-  return {
-    plan_id: 'demo-plan',
-    rule_version: 'general-preparedness',
-    record_type: type,
-    limitations: ['General preparedness only; not triggered by local air measurements.'],
-    actions: [
-      {
-        id: 'routine-check',
-        title: 'Check conditions before changing your routine',
-        why: 'This demo has no verified local readings. Use a trusted local source before making a location-specific decision.',
-        timing: 'Before travel or outdoor activity',
-        effort: 'low',
-        cost_band: 'no_cost',
-        evidence_ids: ['E003'],
-        limitations: ['AIRWISE demo mode does not establish whether outdoor air is clean or polluted.'],
-      },
-      {
-        id: 'source-control',
-        title: 'Reduce smoke at its source indoors',
-        why: 'Avoiding unnecessary indoor combustion can reduce pollution generated inside the home.',
-        timing: 'When cooking or using household combustion',
-        effort: 'low',
-        cost_band: 'no_cost',
+/**
+ * Deterministic planning remains useful during a provider outage, but it must
+ * state that it was not triggered by current local environmental readings.
+ */
+export function generalPreparednessPlan(
+  persona: string = 'resident',
+  budget: string = 'no_cost',
+  routine: string[] = [],
+  indoor: IndoorContextState = {
+    cooking_or_combustion_present: false,
+    visible_smoke: false,
+    ventilation_limited: false,
+  },
+  options?: { goals?: GoalCode[]; timeOfDay?: TimeOfDay | null },
+): PlanResponse {
+  const routineLabel = routine.length > 0 ? routine.map((item) => item.replaceAll('_', ' ')).join(', ') : 'home routine';
+  const contextLabel = `${persona.replaceAll('_', ' ')} · ${budget.replaceAll('_', ' ')} · ${routineLabel}`;
+  const indoorAction = indoor.visible_smoke || indoor.cooking_or_combustion_present
+    ? {
+        id: 'indoor-source-control',
+        title: 'Reduce indoor smoke at its source where practical',
+        why: 'You noted indoor combustion or smoke. This is selected from your household context, not from an unmeasured room or outdoor reading.',
+        timing: 'During cooking or any active indoor combustion',
+        effort: 'low' as const,
+        cost_band: 'no_cost' as const,
         evidence_ids: ['E011'],
-        limitations: ['Indoor air has not been measured; household conditions differ.'],
-      },
+        limitations: ['Indoor air has not been measured. Ventilation choices depend on indoor smoke, outdoor conditions, and household safety.'],
+        relevant_pollutant_or_condition: 'Reported indoor combustion or smoke',
+        priority: 'high' as const,
+        data_source_ref: 'user_selected_indoor_context',
+      }
+    : {
+        id: 'check-context-before-changing-routine',
+        title: 'Check a verified local source before changing an outdoor routine',
+        why: 'Current local environmental data is unavailable, so AIRWISE cannot infer a safe timing window for this location.',
+        timing: 'Before travel or prolonged outdoor activity',
+        effort: 'low' as const,
+        cost_band: 'no_cost' as const,
+        evidence_ids: ['E003'],
+        limitations: ['This is general preparedness guidance, not a current local air-quality recommendation.'],
+        relevant_pollutant_or_condition: 'No current environmental reading',
+        priority: 'medium' as const,
+        data_source_ref: 'unavailable_environmental_data',
+      };
+
+  return {
+    plan_id: 'general-preparedness',
+    rule_version: 'airwise-general-preparedness-1.0.0',
+    record_type: 'unknown',
+    limitations: [
+      `Built from your selected context (${contextLabel})${options?.timeOfDay ? ` and ${options.timeOfDay} activity window` : ''}; not triggered by current local environmental measurements.`,
+      'No official CPCB AQI, station observation, or model concentration is implied while data is unavailable.',
+    ],
+    actions: [
+      indoorAction,
     ],
   };
 }

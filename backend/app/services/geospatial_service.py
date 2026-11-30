@@ -166,6 +166,10 @@ class GeospatialService:
                     stations.extend(cpcb_record_to_map_station(r) for r in cpcb_rows)
                     sources_queried.append("cpcb_ogd")
                     any_stale = any_stale or stale
+                    if self._cpcb.last_fetch_was_truncated:
+                        limitations.append(
+                            "CPCB query reached its bounded raw-record window; stations outside that window may be omitted."
+                        )
                 except UpstreamAdapterError as exc:
                     limitations.append(f"CPCB data.gov.in station query error: {exc.message}")
             else:

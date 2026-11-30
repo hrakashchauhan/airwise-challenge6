@@ -5,7 +5,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -167,6 +167,9 @@ class CpcbOgdAdapter:
         self._breaker = ProviderCircuitBreaker(failure_threshold=3, cooldown_seconds=60.0)
         self._budget = GlobalRateBudget(max_calls=30, window_seconds=60.0)
         self._last_success_at: datetime | None = None
+        self._last_fetch_truncated = False
+        self._cache_truncated: dict[str, bool] = {}
+        self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
         self._last_note: str = self._initial_note()
 
     def _initial_note(self) -> str:
@@ -179,16 +182,21 @@ class CpcbOgdAdapter:
     def is_configured(self) -> bool:
         return self._enabled and bool(self._api_key and self._resource_id)
 
+    @property
+    def last_fetch_was_truncated(self) -> bool:
+        """Whether the most recently served bounded OGD window reached its raw-row cap."""
+        return self._last_fetch_truncated
+
     def health(self) -> AdapterHealth:
         if not self._enabled:
             return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
         if not self._api_key or not self._resource_id:
             return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
-        if self._breaker.is_open():
+        if self._breaker.is_open() and self._result_status != "stale":
             return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
         return AdapterHealth(
             provider=self.provider_name,
-            status="available" if self._last_success_at else "unavailable",
+            status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
         )
@@ -211,25 +219,39 @@ class CpcbOgdAdapter:
         cache_key = f"cpcb:{city or ''}:{state or ''}:{limit}"
         fresh_hit = await self._cache.get(cache_key, allow_stale=False)
         if fresh_hit is not None:
+            self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
             return self._filter_bbox(fresh_hit.value, bbox), False
 
         if self._breaker.is_open():
             stale_hit = await self._cache.get(cache_key, allow_stale=True)
             if stale_hit is not None:
+                self._result_status = "stale"
+                self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
+                self._last_note = "Serving cached CPCB OGD snapshot while the upstream circuit is open."
                 return self._filter_bbox(stale_hit.value, bbox), True
+            self._result_status = "unavailable"
             raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "CPCB OGD circuit breaker open; retry shortly.")
 
         try:
-            records = await self._fetch_from_ogd(city=city, state=state, limit=limit)
+            records, truncated = await self._fetch_from_ogd(city=city, state=state, limit=limit)
             await self._cache.set(cache_key, records)
+            self._cache_truncated[cache_key] = truncated
+            self._last_fetch_truncated = truncated
             self._breaker.record_success()
             self._last_success_at = datetime.now(timezone.utc)
-            self._last_note = f"Served {len(records)} official CPCB/SPCB stations via data.gov.in OGD."
+            self._result_status = "available"
+            self._last_note = (
+                f"Served {len(records)} official CPCB/SPCB stations via data.gov.in OGD."
+                + (" Bounded raw-row window reached; coverage may be incomplete." if truncated else "")
+            )
             return self._filter_bbox(records, bbox), False
         except UpstreamAdapterError:
             self._breaker.record_failure()
+            self._result_status = "unavailable"
             stale_hit = await self._cache.get(cache_key, allow_stale=True)
             if stale_hit is not None:
+                self._result_status = "stale"
+                self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
                 self._last_note = "Serving cached CPCB OGD snapshot due to upstream interruption."
                 return self._filter_bbox(stale_hit.value, bbox), True
             raise
@@ -276,20 +298,17 @@ class CpcbOgdAdapter:
         city: str | None,
         state: str | None,
         limit: int,
-    ) -> list[CpcbStationRecord]:
-        await self._budget.acquire_or_raise(self.provider_name)
+    ) -> tuple[list[CpcbStationRecord], bool]:
         assert self._api_key and self._resource_id
         url = f"{DATA_GOV_RESOURCE_BASE}/{self._resource_id}"
-        params: dict[str, Any] = {
+        base_params: dict[str, Any] = {
             "api-key": self._api_key,
             "format": "json",
-            "limit": min(max(1, limit), 1000),
-            "offset": 0,
         }
         if city:
-            params["filters[city]"] = city.strip()
+            base_params["filters[city]"] = city.strip()
         if state:
-            params["filters[state]"] = state.strip()
+            base_params["filters[state]"] = state.strip()
 
         import asyncio
 
@@ -297,57 +316,81 @@ class CpcbOgdAdapter:
         if self._http_transport is not None:
             client_kwargs["transport"] = self._http_transport
 
-        last_exc: Exception | None = None
+        # The OGD endpoint is paginated and a station has multiple pollutant
+        # rows. Fetch a bounded window rather than filtering only offset zero;
+        # that previously made valid map areas appear empty when their station
+        # fell beyond the first page. The cap protects the provider and keeps
+        # an individual map/current request finite when the catalogue is large.
+        page_size = 250
+        raw_row_target = min(max(500, max(1, limit) * 4), 1000)
+        max_pages = 4
+        raw_rows: list[dict[str, Any]] = []
+        offset = 0
+
         async with httpx.AsyncClient(**client_kwargs) as client:
-            for attempt in range(self._max_retries + 1):
-                try:
-                    response = await client.get(url, params=params)
-                except httpx.TimeoutException as exc:
-                    last_exc = exc
-                    if attempt < self._max_retries:
-                        await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
-                        continue
-                    self._last_note = "data.gov.in CPCB request timed out."
-                    raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
-                except httpx.HTTPError as exc:
-                    self._last_note = "data.gov.in CPCB connection failed."
-                    raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
+            for _page in range(max_pages):
+                await self._budget.acquire_or_raise(self.provider_name)
+                params = {
+                    **base_params,
+                    "limit": page_size,
+                    "offset": offset,
+                }
+                for attempt in range(self._max_retries + 1):
+                    try:
+                        response = await client.get(url, params=params)
+                    except httpx.TimeoutException as exc:
+                        if attempt < self._max_retries:
+                            await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
+                            continue
+                        self._last_note = "data.gov.in CPCB request timed out."
+                        raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
+                    except httpx.HTTPError as exc:
+                        self._last_note = "data.gov.in CPCB connection failed."
+                        raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
 
-                if response.status_code in (401, 403):
-                    self._last_note = "data.gov.in CPCB rejected credentials or resource permission."
-                    raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
-                if response.status_code == 429 or response.status_code >= 500:
-                    if attempt < self._max_retries:
-                        await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
-                        continue
-                    self._last_note = f"data.gov.in CPCB returned HTTP {response.status_code}."
-                    raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
-                if response.status_code >= 400:
-                    self._last_note = f"data.gov.in CPCB rejected query with HTTP {response.status_code}."
-                    raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", self._last_note)
+                    if response.status_code in (401, 403):
+                        self._last_note = "data.gov.in CPCB rejected credentials or resource permission."
+                        raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
+                    if response.status_code == 429 or response.status_code >= 500:
+                        if attempt < self._max_retries:
+                            await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
+                            continue
+                        self._last_note = f"data.gov.in CPCB returned HTTP {response.status_code}."
+                        raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
+                    if response.status_code >= 400:
+                        self._last_note = f"data.gov.in CPCB rejected query with HTTP {response.status_code}."
+                        raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", self._last_note)
 
-                try:
-                    payload = response.json()
-                except ValueError as exc:
-                    self._last_note = "data.gov.in CPCB returned invalid JSON."
-                    raise UpstreamAdapterError("UPSTREAM_INVALID_JSON", self._last_note) from exc
+                    try:
+                        payload = response.json()
+                    except ValueError as exc:
+                        self._last_note = "data.gov.in CPCB returned invalid JSON."
+                        raise UpstreamAdapterError("UPSTREAM_INVALID_JSON", self._last_note) from exc
 
-                rows = payload.get("records")
-                if not isinstance(rows, list):
-                    self._last_note = "data.gov.in CPCB response missing 'records' array."
-                    raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", self._last_note)
+                    rows = payload.get("records")
+                    if not isinstance(rows, list):
+                        self._last_note = "data.gov.in CPCB response missing 'records' array."
+                        raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", self._last_note)
+                    typed_rows = [row for row in rows if isinstance(row, dict)]
+                    raw_rows.extend(typed_rows)
+                    offset += len(rows)
+                    break
+                else:
+                    raise UpstreamAdapterError("UPSTREAM_ERROR", "data.gov.in CPCB request exhausted retries.")
 
-                records = self._group_rows(rows)
-                emit_event(
-                    logger,
-                    logging.INFO,
-                    "source_fetch_succeeded",
-                    dependency=self.provider_name,
-                    status_code=200,
-                )
-                return records
+                if len(rows) < page_size or len(raw_rows) >= raw_row_target:
+                    break
 
-        raise UpstreamAdapterError("UPSTREAM_ERROR", "data.gov.in CPCB request exhausted retries.") from last_exc
+        records = self._group_rows(raw_rows)
+        emit_event(
+            logger,
+            logging.INFO,
+            "source_fetch_succeeded",
+            dependency=self.provider_name,
+            status_code=200,
+        )
+        truncated = len(raw_rows) >= raw_row_target and len(rows) == page_size
+        return records[:limit], truncated
 
     def _group_rows(self, rows: list[dict[str, Any]]) -> list[CpcbStationRecord]:
         grouped: dict[str, dict[str, Any]] = {}

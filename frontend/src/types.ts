@@ -13,9 +13,15 @@ export type DataKind =
   | 'station_observation'
   | 'model_forecast'
   | 'model_estimate'
-  | 'demo_fixture';
+  | 'demo_fixture'
+  | 'unavailable';
 
-export type AirRecordType = 'observation' | 'forecast' | 'model_estimate' | 'demo';
+export type AirRecordType =
+  | 'observation'
+  | 'forecast'
+  | 'model_estimate'
+  | 'demo'
+  | 'unknown';
 
 export type QualityStatus =
   | 'valid'
@@ -142,9 +148,94 @@ export type AssistantResponse = {
 
 export type SourceStatusItem = {
   provider: string;
-  status: 'available' | 'stale' | 'disabled' | 'unavailable' | 'demo';
+  status: 'available' | 'stale' | 'disabled' | 'unavailable' | 'loading' | 'demo';
   note: string | null;
   last_success_at: string | null;
+};
+
+export type HealthDependency = {
+  status: 'healthy' | 'degraded' | 'unavailable' | 'not_configured' | 'loading';
+  note: string;
+};
+
+export type HealthResponse = {
+  status: 'ok';
+  api_version: string;
+  liveness: 'healthy';
+  readiness: 'ready' | 'degraded';
+  dependencies: {
+    database: HealthDependency;
+    authentication: HealthDependency;
+    providers: HealthDependency;
+  };
+};
+
+export type GroundStation = {
+  station_id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  provider: 'cpcb_ogd' | 'openaq_v3';
+  agency: string;
+  source_kind: 'ground_observation';
+  country?: string | null;
+  city?: string | null;
+  state?: string | null;
+  is_monitor: boolean;
+  observed_at?: string | null;
+  freshness: string;
+  reported_official_aqi?: number | null;
+  computed_cpcb_aqi?: number | null;
+  cpcb_category?: string | null;
+  aqi_methodology_note?: string | null;
+  dominant_pollutant?: string | null;
+  pollutants: Pollutant[];
+  source_url: string;
+};
+
+export type CurrentAirQualityResponse = {
+  location: { latitude: number; longitude: number; display_name: string | null };
+  ground_observations: GroundStation[];
+  nearest_station: GroundStation | null;
+  computed_cpcb_aqi: number | null;
+  cpcb_category: string | null;
+  cpcb_eligibility_reason: string;
+  model_forecast_context: AirSummary | null;
+  weather_context: {
+    timestamp: string;
+    temperature_2m_c?: number | null;
+    relative_humidity_2m_pct?: number | null;
+    precipitation_mm?: number | null;
+    wind_speed_10m_kmh?: number | null;
+    wind_direction_10m_deg?: number | null;
+  } | null;
+  sources_used: string[];
+  limitations: string[];
+};
+
+export type FireHotspot = {
+  hotspot_id: string;
+  latitude: number;
+  longitude: number;
+  acquired_at: string;
+  satellite: string;
+  instrument: string;
+  confidence: string;
+  frp_mw?: number | null;
+  daynight?: string | null;
+  source_kind: 'satellite_detection';
+  freshness: string;
+};
+
+export type FireHotspotsResponse = {
+  bbox: number[];
+  days: number;
+  hotspots: FireHotspot[];
+  source_kind: 'satellite_detection';
+  attribution: string;
+  stale: boolean;
+  advisory_note: string;
+  limitations: string[];
 };
 
 export type City = {
@@ -184,6 +275,18 @@ export type CloudPreferences = {
   goals: string[];
   history_enabled: boolean;
   updated_at?: string | null;
+};
+
+export type CloudSavedPlace = {
+  id: string;
+  user_id: string;
+  label: string;
+  latitude: number;
+  longitude: number;
+  admin_area?: string | null;
+  country_code?: string | null;
+  notes?: string | null;
+  created_at?: string | null;
 };
 
 export type CloudAirCheck = {

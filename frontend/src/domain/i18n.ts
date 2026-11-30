@@ -5,6 +5,7 @@ export type I18nStrings = {
   navExplore: string;
   navPlan: string;
   navTrends: string;
+  navLearning: string;
   navSaved: string;
   navSettings: string;
   brandTagline: string;
@@ -49,6 +50,7 @@ const DICTIONARY: Record<AppLocale, I18nStrings> = {
     navExplore: 'Explore & Map',
     navPlan: 'Daily Plan',
     navTrends: 'Trends & History',
+    navLearning: 'Local Learning',
     navSaved: 'Saved Places',
     navSettings: 'Settings',
     brandTagline: 'Air clarity & daily planning',
@@ -91,6 +93,7 @@ const DICTIONARY: Record<AppLocale, I18nStrings> = {
     settingsThemeLabel: 'Color appearance',
   },
   hi: {
+    navLearning: 'Local Learning',
     navToday: 'आज',
     navExplore: 'स्थान और मानचित्र',
     navPlan: 'दैनिक योजना',
