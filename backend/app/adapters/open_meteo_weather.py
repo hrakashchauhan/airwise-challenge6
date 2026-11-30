@@ -15,6 +15,7 @@ from app.adapters.base import (
     AdapterHealth,
     BoundedTTLCache,
     ProviderCircuitBreaker,
+    classify_provider_failure,
     coarse_cache_key,
     evaluate_freshness,
 )
@@ -101,6 +102,7 @@ class OpenMeteoWeatherAdapter:
         self._breaker = ProviderCircuitBreaker(failure_threshold=3, cooldown_seconds=60.0)
         self._last_success_at: datetime | None = None
         self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
+        self._outcome = "pending"
         self._last_note: str = self._initial_note()
 
     def _initial_note(self) -> str:
@@ -115,14 +117,27 @@ class OpenMeteoWeatherAdapter:
 
     def health(self) -> AdapterHealth:
         if not self.is_configured():
-            return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="disabled",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome="disabled",
+            )
         if self._breaker.is_open() and self._result_status != "stale":
-            return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="unavailable",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome=self._outcome,
+            )
         return AdapterHealth(
             provider=self.provider_name,
             status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
+            outcome=self._outcome,
         )
 
     async def fetch_weather(self, *, latitude: float, longitude: float, forecast_days: int = 2) -> tuple[WeatherContextDataset, bool]:
@@ -154,14 +169,18 @@ class OpenMeteoWeatherAdapter:
             self._breaker.record_success()
             self._last_success_at = dataset.retrieved_at
             self._result_status = "available"
+            self._outcome = "data"
             self._last_note = "Served Open-Meteo meteorological dispersal context."
             return dataset, False
-        except UpstreamAdapterError:
+        except UpstreamAdapterError as exc:
             self._breaker.record_failure()
             self._result_status = "unavailable"
+            self._outcome = classify_provider_failure(exc.code, is_timeout=exc.is_timeout)
+            self._last_note = exc.message
             stale = await self._cache.get(key, allow_stale=True)
             if stale is not None:
                 self._result_status = "stale"
+                self._outcome = "stale_cache"
                 self._last_note = "Serving stale Open-Meteo weather context after upstream interruption."
                 return stale.value, True
             raise
@@ -196,7 +215,8 @@ class OpenMeteoWeatherAdapter:
                     if attempt < self._max_retries:
                         await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
                         continue
-                    raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", f"Open-Meteo weather returned HTTP {response.status_code}.")
+                    code = "UPSTREAM_RATE_LIMITED" if response.status_code == 429 else "UPSTREAM_HTTP_ERROR"
+                    raise UpstreamAdapterError(code, f"Open-Meteo weather returned HTTP {response.status_code}.")
                 if response.status_code >= 400:
                     raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", f"Open-Meteo weather rejected request HTTP {response.status_code}.")
 

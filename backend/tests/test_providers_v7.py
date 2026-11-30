@@ -550,6 +550,21 @@ async def test_weather_firms_and_geocoder_adapters() -> None:
     assert firms.source == "VIIRS_SNPP_NRT"
 
 
+async def test_open_meteo_weather_marks_http_429_as_rate_limited() -> None:
+    weather = OpenMeteoWeatherAdapter(
+        enabled=True,
+        non_commercial_confirmed=True,
+        max_retries=0,
+        http_transport=httpx.MockTransport(lambda _request: httpx.Response(429)),
+    )
+    with pytest.raises(UpstreamAdapterError) as failure:
+        await weather.fetch_weather(latitude=28.61, longitude=77.20)
+
+    assert failure.value.code == "UPSTREAM_RATE_LIMITED"
+    assert weather.health().status == "unavailable"
+    assert weather.health().outcome == "rate_limited"
+
+
 async def test_nasa_firms_rejects_unsupported_source_and_200_error_text() -> None:
     unsupported = NasaFirmsAdapter(enabled=True, map_key="test-key", source="WORLD")
     assert unsupported.is_configured() is False
