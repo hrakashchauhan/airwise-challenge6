@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime, timezone
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -133,6 +134,9 @@ def test_map_config_stations_clustering_context_and_coverage() -> None:
         detailed = detailed_resp.json()
         assert detailed["clustered"] is False
         assert len(detailed["stations"]) == 16
+        mapped_openaq = next(item for item in detailed["stations"] if item["provider"] == "openaq_v3")
+        assert mapped_openaq["pollutants"][0]["value"] == 98.5
+        assert mapped_openaq["pollutants"][0]["valid_time"] == "2026-11-29T20:00:00Z"
 
         # 5. Station detail & time series for OpenAQ
         st_detail = client.get("/api/v1/stations/openaq:555")
@@ -248,6 +252,137 @@ def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None
     assert response.status_code == 200
     assert response.json()["source"]["provider"] == "openaq_v3"
     assert elapsed < 1.5
+
+
+def test_stale_openaq_sensor_is_excluded_from_current_but_labeled_on_map() -> None:
+    fresh_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    openaq_location = {
+        "id": 501,
+        "name": "Mixed freshness monitor",
+        "locality": "Ahmedabad",
+        "country": {"code": "IN"},
+        "coordinates": {"latitude": 23.03457, "longitude": 72.53288},
+        "provider": {"name": "IIMA Ventures"},
+        "isMonitor": True,
+        "datetimeLast": {"utc": fresh_at},
+        "sensors": [
+            {"id": 5011, "parameter": {"name": "pm25", "units": "µg/m³"}},
+            {"id": 5010, "parameter": {"name": "pm10", "units": "µg/m³"}},
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "air-quality-api.open-meteo.com":
+            return httpx.Response(200, json=make_open_meteo_payload(hours=24, pm25_value=21.0))
+        if request.url.host == "api.openaq.org":
+            if request.url.path in {"/v3/locations", "/v3/locations/501"}:
+                return httpx.Response(200, json={"results": [openaq_location]})
+            if request.url.path == "/v3/locations/501/latest":
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {"sensorsId": 5011, "value": 24.5, "datetime": {"utc": fresh_at}},
+                            {"sensorsId": 5010, "value": 180.0, "datetime": {"utc": "2022-06-01T12:00:00Z"}},
+                        ]
+                    },
+                )
+        return httpx.Response(404, json={"error": "unmocked"})
+
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=True,
+        airwise_enable_openaq=True,
+        openaq_api_key="test-oaq",
+        geocoder_provider="local_index",
+    )
+    app = create_app(settings, http_transport=httpx.MockTransport(handler))
+
+    with TestClient(app) as client:
+        current = client.get(
+            "/api/v1/air-quality/current",
+            params={"latitude": 23.03457, "longitude": 72.53288},
+        )
+        mapped = client.get(
+            "/api/v1/map/stations",
+            params={"bbox": "72.4,22.9,72.7,23.2", "zoom": 11, "provider": "openaq_v3"},
+        )
+
+    assert current.status_code == 200
+    current_station = current.json()["ground_observations"][0]
+    assert current_station["pollutants"] == [
+        {
+            "pollutant": "pm2_5",
+            "value": 24.5,
+            "unit": "µg/m³",
+            "averaging_period": "latest_reported",
+            "valid_time": fresh_at,
+            "quality_note": None,
+        }
+    ]
+    assert any("stale or untimed pollutant reading" in item for item in current.json()["limitations"])
+
+    assert mapped.status_code == 200
+    map_station = mapped.json()["stations"][0]
+    pm10 = next(item for item in map_station["pollutants"] if item["pollutant"] == "pm10")
+    assert pm10["value"] == 180.0
+    assert pm10["valid_time"] == "2022-06-01T12:00:00Z"
+    assert "reading_stale" in pm10["quality_note"]
+
+
+def test_map_stations_returns_verified_openaq_partial_result_when_cpcb_exceeds_deadline() -> None:
+    openaq_location = {
+        "id": 555,
+        "name": "Verified Delhi monitor",
+        "country": {"code": "IN"},
+        "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
+        "datetimeLast": {"utc": "2026-11-30T00:00:00Z"},
+        "sensors": [{"id": 777, "parameter": {"name": "pm25", "units": "µg/m³"}}],
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.data.gov.in":
+            await asyncio.sleep(5)
+            return httpx.Response(200, json={"records": []})
+        if request.url.host == "api.openaq.org" and request.url.path == "/v3/locations":
+            return httpx.Response(200, json={"results": [openaq_location]})
+        if request.url.host == "api.openaq.org" and request.url.path == "/v3/locations/555/latest":
+            return httpx.Response(
+                200,
+                json={"results": [{"sensorsId": 777, "value": 42.3, "datetime": {"utc": "2026-11-30T00:00:00Z"}}]},
+            )
+        return httpx.Response(404, json={"results": []})
+
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=False,
+        airwise_enable_live_cpcb=True,
+        data_gov_in_api_key="test-ogd",
+        data_gov_in_resource_id="test-resource",
+        airwise_enable_openaq=True,
+        openaq_api_key="test-oaq",
+        upstream_timeout_seconds=0.2,
+        geocoder_provider="local_index",
+    )
+    app = create_app(settings, http_transport=httpx.MockTransport(handler))
+
+    started = time.monotonic()
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/v1/map/stations",
+            params={"bbox": "76.8,28.3,77.6,29.0", "zoom": 11, "provider": "all"},
+        )
+    elapsed = time.monotonic() - started
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["sources_queried"] == ["openaq_v3"]
+    assert len(body["stations"]) == 1
+    assert body["stations"][0]["pollutants"][0]["value"] == 42.3
+    assert any("cpcb_ogd station query did not finish" in note for note in body["limitations"])
+    assert elapsed < 3.5
 
 
 def test_assistant_explain_rejects_hallucinated_concentration_numbers() -> None:

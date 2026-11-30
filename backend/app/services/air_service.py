@@ -99,13 +99,27 @@ def openaq_record_to_map_station(rec: OpenAQLocationRecord) -> MapStationItem:
     for reading in rec.sensors.values():
         if reading.value is None or reading.parameter not in ("pm2_5", "pm10", "no2", "o3", "so2", "co"):
             continue
+        reading_freshness = evaluate_freshness(
+            reading.observed_at,
+            fresh_max_minutes=120,
+            stale_max_minutes=720,
+        )
+        quality_notes = {
+            "delayed": "reading_delayed",
+            "stale": "reading_stale",
+            "unknown": "reading_time_unknown",
+        }
+        notes = [quality_notes[reading_freshness]] if reading_freshness in quality_notes else []
+        if not rec.is_monitor:
+            notes.append("low_cost_sensor")
         pollutants.append(
             PollutantValue(
                 pollutant=reading.parameter,  # type: ignore[arg-type]
                 value=reading.value,
                 unit=reading.unit,
                 averaging_period=reading.averaging_period,
-                quality_note=None if rec.is_monitor else "low_cost_sensor",
+                valid_time=reading.observed_at,
+                quality_note="; ".join(notes) or None,
             )
         )
     return MapStationItem(
@@ -342,11 +356,17 @@ class AirService:
                 latitude=provider_latitude,
                 longitude=provider_longitude,
                 radius_m=min(int(radius_km * 1000), 25000),
-                limit=8,
+                # A wider bounded candidate page lets the service prefer
+                # recently reporting monitors over old nearby metadata rows.
+                limit=50,
             )
+            freshness_rank = {"fresh": 0, "delayed": 1, "unknown": 2, "stale": 3}
             nearest_locations = sorted(
                 openaq_hits,
-                key=lambda location: haversine_km(latitude, longitude, location.latitude, location.longitude),
+                key=lambda location: (
+                    freshness_rank.get(location.freshness, 2),
+                    haversine_km(latitude, longitude, location.latitude, location.longitude),
+                ),
             )[:3]
             limitations: list[str] = []
             if len(openaq_hits) > len(nearest_locations):
@@ -370,6 +390,23 @@ class AirService:
                     )
                     continue
                 station = openaq_record_to_map_station(detail)
+                current_pollutants = [
+                    pollutant
+                    for pollutant in station.pollutants
+                    if evaluate_freshness(
+                        pollutant.valid_time,
+                        fresh_max_minutes=120,
+                        stale_max_minutes=720,
+                    )
+                    in {"fresh", "delayed"}
+                ]
+                historical_count = len(station.pollutants) - len(current_pollutants)
+                if historical_count:
+                    limitations.append(
+                        f"OpenAQ returned {historical_count} stale or untimed pollutant reading(s) for {station.name}; "
+                        "they were omitted from current observations."
+                    )
+                station = station.model_copy(update={"pollutants": current_pollutants})
                 if not any(p.value is not None for p in station.pollutants):
                     limitations.append(
                         f"OpenAQ returned station metadata for {station.name}, but no supported latest concentration."
@@ -487,7 +524,7 @@ class AirService:
 
         station = stations[0]
         distance_km = haversine_km(latitude, longitude, station.latitude, station.longitude)
-        quality_status = "stale" if station.freshness == "stale" else "valid"
+        quality_status = "stale" if station.freshness in {"delayed", "stale"} else "valid"
         if station.observed_at is None or station.freshness == "unknown":
             quality_status = "partial"
         if any(p.quality_note == "suspect" for p in station.pollutants):
@@ -520,8 +557,10 @@ class AirService:
                     else []
                 ),
                 *(
-                    ["Original station timestamp is stale; no newer value was substituted."]
-                    if station.freshness == "stale"
+                    [
+                        "Station reading is delayed or stale; its original timestamp is preserved and no newer value was substituted."
+                    ]
+                    if station.freshness in {"delayed", "stale"}
                     else []
                 ),
                 *limitations,

@@ -15,9 +15,12 @@ from app.adapters.base import (
     BoundedTTLCache,
     GlobalRateBudget,
     ProviderCircuitBreaker,
+    ProviderOutcome,
+    classify_provider_failure,
     evaluate_freshness,
     haversine_km,
 )
+from app.errors import APIError
 from app.adapters.open_meteo_cams import UpstreamAdapterError
 from app.logging_utils import emit_event
 from app.schemas.api import PollutantName
@@ -170,6 +173,8 @@ class CpcbOgdAdapter:
         self._last_fetch_truncated = False
         self._cache_truncated: dict[str, bool] = {}
         self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
+        self._outcome: ProviderOutcome = "pending" if self.is_configured() else "disabled"
+        self._authentication_rejected = False
         self._last_note: str = self._initial_note()
 
     def _initial_note(self) -> str:
@@ -189,17 +194,51 @@ class CpcbOgdAdapter:
 
     def health(self) -> AdapterHealth:
         if not self._enabled:
-            return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="disabled",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome="disabled",
+                authentication_rejected=self._authentication_rejected,
+            )
         if not self._api_key or not self._resource_id:
-            return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="disabled",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome="disabled",
+                authentication_rejected=self._authentication_rejected,
+            )
         if self._breaker.is_open() and self._result_status != "stale":
-            return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="unavailable",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome=self._outcome,
+                authentication_rejected=self._authentication_rejected,
+            )
         return AdapterHealth(
             provider=self.provider_name,
             status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
+            outcome=self._outcome,
+            authentication_rejected=self._authentication_rejected,
         )
+
+    def _record_failure(self, code: str, *, is_timeout: bool = False) -> None:
+        self._result_status = "unavailable"
+        self._outcome = classify_provider_failure(code, is_timeout=is_timeout)
+        self._authentication_rejected = code == "UPSTREAM_AUTH_ERROR"
+
+    def mark_request_timeout(self, note: str) -> None:
+        """Record a caller's shared deadline expiring while an OGD request is pending."""
+        self._breaker.record_failure()
+        self._record_failure("UPSTREAM_TIMEOUT", is_timeout=True)
+        self._last_note = note
 
     async def fetch_stations(
         self,
@@ -214,6 +253,7 @@ class CpcbOgdAdapter:
         Returns `(records, served_from_stale_cache)`.
         """
         if not self.is_configured():
+            self._outcome = "disabled"
             raise UpstreamAdapterError("CPCB_OGD_NOT_CONFIGURED", self._initial_note())
 
         cache_key = f"cpcb:{city or ''}:{state or ''}:{limit}"
@@ -226,6 +266,7 @@ class CpcbOgdAdapter:
             stale_hit = await self._cache.get(cache_key, allow_stale=True)
             if stale_hit is not None:
                 self._result_status = "stale"
+                self._outcome = "stale_cache"
                 self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
                 self._last_note = "Serving cached CPCB OGD snapshot while the upstream circuit is open."
                 return self._filter_bbox(stale_hit.value, bbox), True
@@ -240,17 +281,20 @@ class CpcbOgdAdapter:
             self._breaker.record_success()
             self._last_success_at = datetime.now(timezone.utc)
             self._result_status = "available"
+            self._outcome = "data" if records else "empty"
+            self._authentication_rejected = False
             self._last_note = (
                 f"Served {len(records)} official CPCB/SPCB stations via data.gov.in OGD."
                 + (" Bounded raw-row window reached; coverage may be incomplete." if truncated else "")
             )
             return self._filter_bbox(records, bbox), False
-        except UpstreamAdapterError:
+        except (APIError, UpstreamAdapterError) as exc:
             self._breaker.record_failure()
-            self._result_status = "unavailable"
+            self._record_failure(exc.code, is_timeout=getattr(exc, "is_timeout", False))
             stale_hit = await self._cache.get(cache_key, allow_stale=True)
             if stale_hit is not None:
                 self._result_status = "stale"
+                self._outcome = "stale_cache"
                 self._last_fetch_truncated = self._cache_truncated.get(cache_key, False)
                 self._last_note = "Serving cached CPCB OGD snapshot due to upstream interruption."
                 return self._filter_bbox(stale_hit.value, bbox), True
@@ -356,19 +400,33 @@ class CpcbOgdAdapter:
                             await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
                             continue
                         self._last_note = f"data.gov.in CPCB returned HTTP {response.status_code}."
-                        raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
+                        code = "UPSTREAM_RATE_LIMITED" if response.status_code == 429 else "UPSTREAM_HTTP_ERROR"
+                        raise UpstreamAdapterError(code, self._last_note)
                     if response.status_code >= 400:
                         self._last_note = f"data.gov.in CPCB rejected query with HTTP {response.status_code}."
                         raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", self._last_note)
 
+                    self._authentication_rejected = False
                     try:
                         payload = response.json()
                     except ValueError as exc:
                         self._last_note = "data.gov.in CPCB returned invalid JSON."
                         raise UpstreamAdapterError("UPSTREAM_INVALID_JSON", self._last_note) from exc
 
+                    if not isinstance(payload, dict):
+                        self._last_note = "data.gov.in CPCB response root was not an object."
+                        raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", self._last_note)
                     rows = payload.get("records")
                     if not isinstance(rows, list):
+                        error = payload.get("error")
+                        if isinstance(error, dict):
+                            error = error.get("message") or error.get("detail") or error.get("code")
+                        if isinstance(error, str) and any(
+                            term in error.casefold()
+                            for term in ("api key", "api-key", "apikey", "unauthorized", "not authorized")
+                        ):
+                            self._last_note = "data.gov.in CPCB rejected credentials or resource permission."
+                            raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
                         self._last_note = "data.gov.in CPCB response missing 'records' array."
                         raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", self._last_note)
                     typed_rows = [row for row in rows if isinstance(row, dict)]

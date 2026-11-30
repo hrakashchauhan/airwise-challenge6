@@ -97,6 +97,8 @@ async def test_cpcb_ogd_adapter_groups_rows_converts_ist_and_flags_anomalies() -
     assert st.readings["pm2_5"].unit == "µg/m³"
     assert st.readings["co"].anomaly_flag is True
     assert st.observed_at is not None and st.observed_at.hour == 21  # 02:30 IST == 21:00 UTC prev day
+    assert adapter.health().outcome == "data"
+    assert adapter.health().authentication_rejected is False
 
 
 async def test_cpcb_ogd_adapter_paginates_before_local_bbox_filtering() -> None:
@@ -164,6 +166,7 @@ async def test_cpcb_ogd_adapter_marks_bounded_raw_window_as_truncated() -> None:
     assert offsets == [0, 250]
     assert adapter.last_fetch_was_truncated is True
     assert "coverage may be incomplete" in adapter.health().note
+    assert adapter.health().outcome == "data"
 
 
 async def test_openaq_v3_adapter_fetches_locations_detail_and_hours() -> None:
@@ -243,17 +246,21 @@ async def test_openaq_v3_adapter_fetches_locations_detail_and_hours() -> None:
     assert not stale and len(locs) == 1
     detail = await adapter.fetch_location_detail(2178)
     assert detail.sensors["pm2_5"].value == 88.4
+    assert detail.sensors["pm2_5"].observed_at is not None
+    assert adapter.health().outcome == "data"
     series = await adapter.fetch_sensor_observations(9001, parameter="pm2_5", mode="hours")
     assert [pt.value for pt in series] == [81.2, 88.4]
     assert series[0].averaging_period == "1h"
 
 
-async def test_openaq_near_query_uses_longitude_latitude_and_restores_truncation_from_cache() -> None:
+async def test_openaq_near_query_uses_latitude_longitude_and_restores_truncation_from_cache() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        assert request.url.params["coordinates"] == "85.14,25.61"
+        assert request.url.params["coordinates"] == "25.61,85.14"
+        assert request.url.params["order_by"] == "id"
+        assert request.url.params["sort_order"] == "desc"
         return httpx.Response(
             200,
             json={
@@ -278,11 +285,204 @@ async def test_openaq_near_query_uses_longitude_latitude_and_restores_truncation
     rows, stale = await adapter.fetch_locations_near(latitude=25.61, longitude=85.14, limit=1)
     assert not stale and len(rows) == 1
     assert adapter.last_near_fetch_truncated is True
+    assert adapter.health().outcome == "data"
 
     cached_rows, stale = await adapter.fetch_locations_near(latitude=25.61, longitude=85.14, limit=1)
     assert not stale and len(cached_rows) == 1
     assert adapter.last_near_fetch_truncated is True
     assert len(requests) == 1
+
+
+async def test_openaq_health_distinguishes_empty_timeout_and_rejected_credentials() -> None:
+    empty = OpenAQv3Adapter(
+        enabled=True,
+        api_key="configured-test-key",
+        max_retries=0,
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"results": []})),
+    )
+    rows, stale = await empty.fetch_locations_near(latitude=28.61, longitude=77.20)
+    assert rows == [] and not stale
+    assert empty.health().status == "available"
+    assert empty.health().outcome == "empty"
+    assert empty.health().authentication_rejected is False
+
+    def timeout_handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upstream read timeout")
+
+    timed_out = OpenAQv3Adapter(
+        enabled=True,
+        api_key="configured-test-key",
+        max_retries=0,
+        http_transport=httpx.MockTransport(timeout_handler),
+    )
+    with pytest.raises(UpstreamAdapterError) as timeout_error:
+        await timed_out.fetch_locations_near(latitude=28.61, longitude=77.20)
+    assert timeout_error.value.code == "UPSTREAM_TIMEOUT"
+    assert timed_out.health().outcome == "timeout"
+    assert timed_out.health().authentication_rejected is False
+
+    rejected = OpenAQv3Adapter(
+        enabled=True,
+        api_key="configured-test-key",
+        max_retries=0,
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(401, json={"detail": "unauthorized"})),
+    )
+    with pytest.raises(UpstreamAdapterError) as auth_error:
+        await rejected.fetch_locations_near(latitude=28.61, longitude=77.20)
+    assert auth_error.value.code == "UPSTREAM_AUTH_ERROR"
+    assert rejected.health().outcome == "provider_error"
+    assert rejected.health().authentication_rejected is True
+
+async def test_openaq_does_not_expose_an_untimed_historical_value_as_a_reading() -> None:
+    historical = {
+        "id": 13,
+        "name": "Historical Delhi monitor",
+        "country": {"code": "IN"},
+        "coordinates": {"latitude": 28.61, "longitude": 77.20},
+        "datetimeLast": {"utc": "2018-01-01T00:00:00Z"},
+        "sensors": [{"id": 1300, "parameter": {"name": "pm25", "units": "µg/m³"}}],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v3/locations/13":
+            return httpx.Response(200, json={"results": [historical]})
+        if request.url.path == "/v3/locations/13/latest":
+            return httpx.Response(200, json={"results": [{"sensorsId": 1300, "value": 88.4}]})
+        return httpx.Response(404, json={"results": []})
+
+    adapter = OpenAQv3Adapter(
+        enabled=True,
+        api_key="configured-test-key",
+        http_transport=httpx.MockTransport(handler),
+    )
+    detail = await adapter.fetch_location_detail(13)
+    assert detail.sensors["pm2_5"].value is None
+    assert detail.freshness == "stale"
+    assert adapter.health().outcome == "empty"
+
+    def timestamped_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v3/locations/13":
+            return httpx.Response(200, json={"results": [historical]})
+        if request.url.path == "/v3/locations/13/latest":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"sensorsId": 1300, "value": 88.4, "datetime": {"utc": "2018-01-01T00:00:00Z"}}
+                    ]
+                },
+            )
+        return httpx.Response(404, json={"results": []})
+
+    timestamped = OpenAQv3Adapter(
+        enabled=True,
+        api_key="configured-test-key",
+        http_transport=httpx.MockTransport(timestamped_handler),
+    )
+    old_detail = await timestamped.fetch_location_detail(13)
+    assert old_detail.sensors["pm2_5"].value == 88.4
+    assert old_detail.sensors["pm2_5"].observed_at is not None
+    assert old_detail.sensors["pm2_5"].observed_at.isoformat() == "2018-01-01T00:00:00+00:00"
+    assert old_detail.freshness == "stale"
+
+
+async def test_cpcb_health_distinguishes_empty_timeout_and_rejected_credentials() -> None:
+    empty = CpcbOgdAdapter(
+        enabled=True,
+        api_key="configured-test-key",
+        resource_id="test-resource",
+        max_retries=0,
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"records": []})),
+    )
+    rows, stale = await empty.fetch_stations(limit=1)
+    assert rows == [] and not stale
+    assert empty.health().status == "available"
+    assert empty.health().outcome == "empty"
+
+    def timeout_handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upstream read timeout")
+
+    timed_out = CpcbOgdAdapter(
+        enabled=True,
+        api_key="configured-test-key",
+        resource_id="test-resource",
+        max_retries=0,
+        http_transport=httpx.MockTransport(timeout_handler),
+    )
+    with pytest.raises(UpstreamAdapterError) as timeout_error:
+        await timed_out.fetch_stations(limit=1)
+    assert timeout_error.value.code == "UPSTREAM_TIMEOUT"
+    assert timed_out.health().outcome == "timeout"
+    assert timed_out.health().authentication_rejected is False
+
+    rejected = CpcbOgdAdapter(
+        enabled=True,
+        api_key="configured-test-key",
+        resource_id="test-resource",
+        max_retries=0,
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(403, json={"error": "forbidden"})),
+    )
+    with pytest.raises(UpstreamAdapterError) as auth_error:
+        await rejected.fetch_stations(limit=1)
+    assert auth_error.value.code == "UPSTREAM_AUTH_ERROR"
+    assert rejected.health().outcome == "provider_error"
+    assert rejected.health().authentication_rejected is True
+
+    rejected_body = CpcbOgdAdapter(
+        enabled=True,
+        api_key="configured-test-key",
+        resource_id="test-resource",
+        max_retries=0,
+        http_transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json={"error": {"message": "Invalid API key"}})
+        ),
+    )
+    with pytest.raises(UpstreamAdapterError) as body_auth_error:
+        await rejected_body.fetch_stations(limit=1)
+    assert body_auth_error.value.code == "UPSTREAM_AUTH_ERROR"
+    assert rejected_body.health().authentication_rejected is True
+
+    rate_limited = CpcbOgdAdapter(
+        enabled=True,
+        api_key="configured-test-key",
+        resource_id="test-resource",
+        max_retries=0,
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(429)),
+    )
+    with pytest.raises(UpstreamAdapterError):
+        await rate_limited.fetch_stations(limit=1)
+    assert rate_limited.health().outcome == "rate_limited"
+
+
+async def test_firms_valid_empty_csv_is_available_not_an_error() -> None:
+    adapter = NasaFirmsAdapter(
+        enabled=True,
+        map_key="configured-test-key",
+        http_transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                text="latitude,longitude,acq_date,acq_time,satellite,instrument,confidence,frp,daynight\n",
+            )
+        ),
+    )
+    rows, stale = await adapter.fetch_hotspots(bbox=(85.0, 25.0, 86.0, 26.0), days=1)
+    assert rows == [] and not stale
+    assert adapter.health().status == "available"
+    assert adapter.health().outcome == "empty"
+    assert adapter.health().authentication_rejected is False
+
+
+async def test_firms_rejected_credentials_are_not_reported_as_zero_detections() -> None:
+    adapter = NasaFirmsAdapter(
+        enabled=True,
+        map_key="configured-test-key",
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(403, text="invalid map key")),
+    )
+    with pytest.raises(UpstreamAdapterError) as auth_error:
+        await adapter.fetch_hotspots(bbox=(85.0, 25.0, 86.0, 26.0), days=1)
+    assert auth_error.value.code == "UPSTREAM_AUTH_ERROR"
+    assert adapter.health().outcome == "provider_error"
+    assert adapter.health().authentication_rejected is True
 
 
 async def test_weather_firms_and_geocoder_adapters() -> None:
