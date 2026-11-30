@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -82,10 +83,45 @@ class PlacesGeocoderAdapter:
             note=self._last_note,
         )
 
-    async def search_places(self, query: str, *, limit: int = 5) -> list[GeocodedPlace]:
-        cleaned = query.strip()
+    @staticmethod
+    def _city_query_params(query: str, *, limit: int) -> tuple[str, dict[str, Any]]:
+        """Build a city/state-only India query; never forward address-like text to Nominatim."""
+        cleaned = " ".join(query.split())
         if len(cleaned) < 2:
             raise APIError(422, "VALIDATION_ERROR", "Place search query must contain at least 2 characters.")
+        address_terms = re.compile(
+            r"\b(?:street|st\.?|road|rd\.?|lane|ln\.?|house|flat|apartment|apt\.?|building|"
+            r"postcode|pincode|pin\s*code|sector|block|floor|unit|gali|marg)\b",
+            re.IGNORECASE,
+        )
+        if len(cleaned) > 80 or any(char.isdigit() for char in cleaned) or "@" in cleaned or address_terms.search(cleaned):
+            raise APIError(
+                422,
+                "VALIDATION_ERROR",
+                "Search by Indian city or state only; street-level addresses are not sent to the geocoder.",
+            )
+
+        parts = [part.strip() for part in cleaned.split(",") if part.strip()]
+        if not parts or len(parts) > 2:
+            raise APIError(422, "VALIDATION_ERROR", "Search by one Indian city or state, optionally followed by its state.")
+
+        states = {preset.state.casefold() for preset in load_city_presets()}
+        params: dict[str, Any] = {
+            "format": "jsonv2",
+            "addressdetails": 1,
+            "limit": min(max(1, limit), 8),
+            "countrycodes": "in",
+        }
+        if len(parts) == 1 and parts[0].casefold() in states:
+            params.update({"state": parts[0], "featureType": "state"})
+        else:
+            params.update({"city": parts[0], "featureType": "city"})
+            if len(parts) == 2:
+                params["state"] = parts[1]
+        return cleaned, params
+
+    async def search_places(self, query: str, *, limit: int = 5) -> list[GeocodedPlace]:
+        cleaned, search_params = self._city_query_params(query, limit=limit)
 
         clamped_limit = min(max(1, limit), 8)
         cache_key = f"search:{self._provider}:{cleaned.lower()}:{clamped_limit}"
@@ -98,7 +134,13 @@ class PlacesGeocoderAdapter:
             await self._cache.set(cache_key, local_matches)
             return local_matches
 
-        await self._budget.acquire_or_raise(self.provider_name)
+        try:
+            await self._budget.acquire_or_raise(self.provider_name)
+        except APIError:
+            if local_matches:
+                await self._cache.set(cache_key, local_matches)
+                return local_matches
+            raise
         client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(self._timeout_seconds)}
         if self._http_transport is not None:
             client_kwargs["transport"] = self._http_transport
@@ -108,15 +150,11 @@ class PlacesGeocoderAdapter:
                 response = await client.get(
                     f"{self._base_url}/search",
                     headers={"User-Agent": self._user_agent, "Accept": "application/json"},
-                    params={
-                        "q": cleaned,
-                        "format": "jsonv2",
-                        "addressdetails": 1,
-                        "limit": clamped_limit,
-                    },
+                    params=search_params,
                 )
             if response.status_code == 429 or response.status_code >= 500:
                 if local_matches:
+                    await self._cache.set(cache_key, local_matches)
                     return local_matches
                 raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", f"Nominatim returned HTTP {response.status_code}.")
             if response.status_code >= 400:
@@ -140,15 +178,37 @@ class PlacesGeocoderAdapter:
             return results
         except UpstreamAdapterError:
             if local_matches:
+                await self._cache.set(cache_key, local_matches)
                 return local_matches
             raise
         except httpx.HTTPError as exc:
             if local_matches:
+                await self._cache.set(cache_key, local_matches)
                 return local_matches
             raise UpstreamAdapterError("UPSTREAM_ERROR", "Nominatim geocoding request failed.") from exc
+        except ValueError as exc:
+            if local_matches:
+                await self._cache.set(cache_key, local_matches)
+                return local_matches
+            raise UpstreamAdapterError("UPSTREAM_INVALID_JSON", "Nominatim returned invalid JSON.") from exc
 
     async def reverse_geocode(self, *, latitude: float, longitude: float) -> GeocodedPlace:
-        cache_key = f"rev:{self._provider}:{round(latitude,2)}:{round(longitude,2)}"
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or latitude < -90.0
+            or latitude > 90.0
+            or longitude < -180.0
+            or longitude > 180.0
+        ):
+            raise APIError(422, "INVALID_COORDINATES", "Coordinates must be finite WGS84 latitude/longitude values.")
+
+        # Keep the reverse lookup aligned with its cache cell. Coordinates are
+        # deliberately coarsened before leaving AIRWISE; this endpoint only
+        # needs a city/administrative label, not a household location.
+        provider_latitude = round(latitude, 2)
+        provider_longitude = round(longitude, 2)
+        cache_key = f"rev:{self._provider}:{provider_latitude:.2f}:{provider_longitude:.2f}"
         cached = await self._cache.get(cache_key, allow_stale=False)
         if cached is not None and cached.value:
             return cached.value[0]
@@ -158,7 +218,11 @@ class PlacesGeocoderAdapter:
             await self._cache.set(cache_key, [local])
             return local
 
-        await self._budget.acquire_or_raise(self.provider_name)
+        try:
+            await self._budget.acquire_or_raise(self.provider_name)
+        except APIError:
+            await self._cache.set(cache_key, [local])
+            return local
         client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(self._timeout_seconds)}
         if self._http_transport is not None:
             client_kwargs["transport"] = self._http_transport
@@ -169,8 +233,8 @@ class PlacesGeocoderAdapter:
                     f"{self._base_url}/reverse",
                     headers={"User-Agent": self._user_agent, "Accept": "application/json"},
                     params={
-                        "lat": round(latitude, 5),
-                        "lon": round(longitude, 5),
+                        "lat": provider_latitude,
+                        "lon": provider_longitude,
                         "format": "jsonv2",
                         "zoom": 11,
                         "addressdetails": 1,
@@ -184,7 +248,8 @@ class PlacesGeocoderAdapter:
             await self._cache.set(cache_key, [parsed])
             self._last_success_at = datetime.now(timezone.utc)
             return parsed
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError, TypeError):
+            await self._cache.set(cache_key, [local])
             return local
 
     @staticmethod
@@ -194,14 +259,15 @@ class PlacesGeocoderAdapter:
         try:
             lat = float(row.get("lat", ""))
             lon = float(row.get("lon", ""))
-        except ValueError:
+        except (TypeError, ValueError, OverflowError):
             return None
         if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
             return None
         display = str(row.get("display_name") or "").strip()
         if not display:
             return None
-        address = row.get("address") or {}
+        raw_address = row.get("address")
+        address = raw_address if isinstance(raw_address, dict) else {}
         short = (
             address.get("city")
             or address.get("town")

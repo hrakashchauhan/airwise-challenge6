@@ -5,9 +5,14 @@ import asyncio
 import json
 import time
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters.data_gov_cpcb import CpcbStationRecord
+from app.adapters.places_geocoder import PlacesGeocoderAdapter
+from app.errors import APIError
 from app.main import create_app
+from app.services.air_service import cpcb_record_to_map_station
 from tests.conftest import make_open_meteo_payload, make_test_settings
 
 
@@ -287,3 +292,110 @@ def test_assistant_explain_rejects_hallucinated_concentration_numbers() -> None:
     assert body["ai_enabled"] is False
     assert body["fallback_reason"] == "ai_ungrounded_claim"
     assert "444.4" not in body["answer"]
+
+
+def test_map_forecast_layer_requires_confirmed_open_meteo_terms() -> None:
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=True,
+        airwise_open_meteo_non_commercial_confirmed=False,
+        geocoder_provider="local_index",
+    )
+    app = create_app(settings, http_transport=httpx.MockTransport(lambda _request: httpx.Response(404)))
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/map/config")
+
+    assert response.status_code == 200
+    forecast = next(layer for layer in response.json()["layers"] if layer["layer_id"] == "forecast_grid")
+    assert forecast["available"] is False
+
+
+def test_nominatim_search_sends_only_structured_coarse_city_query() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "lat": "25.5941",
+                    "lon": "85.1376",
+                    "display_name": "Patna, Bihar, India",
+                    "address": {"city": "Patna", "state": "Bihar", "country_code": "in"},
+                }
+            ],
+        )
+
+    adapter = PlacesGeocoderAdapter(
+        provider="nominatim",
+        user_agent="AIRWISE/1.0 (https://airwise-web.onrender.com)",
+        http_transport=httpx.MockTransport(handler),
+    )
+    places = asyncio.run(adapter.search_places("Patna, Bihar"))
+
+    assert len(places) == 1
+    assert places[0].provider == "nominatim"
+    assert len(requests) == 1
+    params = requests[0].url.params
+    assert params["city"] == "Patna"
+    assert params["state"] == "Bihar"
+    assert params["countrycodes"] == "in"
+    assert params["featureType"] == "city"
+    assert "q" not in params
+    assert "AIRWISE" in requests[0].headers["User-Agent"]
+
+    with pytest.raises(APIError, match="street-level addresses"):
+        asyncio.run(adapter.search_places("12 Main Road, Patna"))
+
+
+def test_reverse_geocode_coarsens_coordinates_and_validates_wgs84() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "lat": "28.61",
+                "lon": "77.21",
+                "display_name": "New Delhi, Delhi, India",
+                "address": {"city": "New Delhi", "state": "Delhi", "country_code": "in"},
+            },
+        )
+
+    adapter = PlacesGeocoderAdapter(
+        provider="nominatim",
+        http_transport=httpx.MockTransport(handler),
+    )
+    place = asyncio.run(adapter.reverse_geocode(latitude=28.6139, longitude=77.2094))
+
+    assert place.provider == "nominatim"
+    assert len(requests) == 1
+    assert requests[0].url.params["lat"] == "28.61"
+    assert requests[0].url.params["lon"] == "77.21"
+    with pytest.raises(APIError, match="finite WGS84"):
+        asyncio.run(adapter.reverse_geocode(latitude=float("nan"), longitude=77.2))
+
+
+def test_cpcb_station_without_coordinates_cannot_become_a_zero_zero_map_marker() -> None:
+    station = CpcbStationRecord(
+        station_id="missing-coordinates",
+        station_name="Unlocated station",
+        city=None,
+        state=None,
+        country="IN",
+        latitude=None,
+        longitude=None,
+        agency="CPCB",
+        source_kind="ground_observation",
+        provider="cpcb_ogd",
+        source_url="https://data.gov.in",
+        observed_at=None,
+        freshness="unknown",
+    )
+
+    with pytest.raises(ValueError, match="without verified coordinates"):
+        cpcb_record_to_map_station(station)
