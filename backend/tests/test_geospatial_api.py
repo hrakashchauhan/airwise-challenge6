@@ -16,6 +16,8 @@ from app.main import create_app
 from app.services.air_service import cpcb_record_to_map_station
 from tests.conftest import make_open_meteo_payload, make_test_settings
 
+CURRENT_OPENAQ_TIMESTAMP = datetime.now(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
 
 def _make_full_v7_transport() -> httpx.MockTransport:
     cams = make_open_meteo_payload(hours=24, pm25_value=74.0, pm10_value=122.0)
@@ -45,7 +47,7 @@ def _make_full_v7_transport() -> httpx.MockTransport:
                 "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
                 "provider": {"name": "AirNow"},
                 "isMonitor": True,
-                "datetimeLast": {"utc": "2026-11-29T20:00:00Z"},
+                "datetimeLast": {"utc": CURRENT_OPENAQ_TIMESTAMP},
                 "sensors": [{"id": 777, "parameter": {"name": "pm25", "units": "µg/m³"}}],
             }
         ]
@@ -82,9 +84,9 @@ def _make_full_v7_transport() -> httpx.MockTransport:
             if path == "/v3/locations/555":
                 return httpx.Response(200, json=openaq_locs)
             if path == "/v3/locations/555/latest":
-                return httpx.Response(200, json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": "2026-11-29T20:00:00Z"}}]})
+                return httpx.Response(200, json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": CURRENT_OPENAQ_TIMESTAMP}}]})
             if path == "/v3/sensors/777/hours":
-                return httpx.Response(200, json={"results": [{"value": 98.5, "parameter": {"name": "pm25", "units": "µg/m³"}, "period": {"datetimeTo": {"utc": "2026-11-29T20:00:00Z"}}}]})
+                return httpx.Response(200, json={"results": [{"value": 98.5, "parameter": {"name": "pm25", "units": "µg/m³"}, "period": {"datetimeTo": {"utc": CURRENT_OPENAQ_TIMESTAMP}}}]})
         if "firms.modaps.eosdis.nasa.gov" in host:
             return httpx.Response(200, text=firms)
         return httpx.Response(404, json={"error": "unmocked"})
@@ -136,7 +138,7 @@ def test_map_config_stations_clustering_context_and_coverage() -> None:
         assert len(detailed["stations"]) == 16
         mapped_openaq = next(item for item in detailed["stations"] if item["provider"] == "openaq_v3")
         assert mapped_openaq["pollutants"][0]["value"] == 98.5
-        assert mapped_openaq["pollutants"][0]["valid_time"] == "2026-11-29T20:00:00Z"
+        assert mapped_openaq["pollutants"][0]["valid_time"] == CURRENT_OPENAQ_TIMESTAMP
 
         # 5. Station detail & time series for OpenAQ
         st_detail = client.get("/api/v1/stations/openaq:555")
@@ -255,7 +257,7 @@ def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None
 
 
 def test_stale_openaq_sensor_is_excluded_from_current_but_labeled_on_map() -> None:
-    fresh_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    fresh_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     openaq_location = {
         "id": 501,
         "name": "Mixed freshness monitor",
