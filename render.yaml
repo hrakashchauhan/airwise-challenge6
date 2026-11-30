@@ -14,7 +14,7 @@ services:
       - key: AIRWISE_DATA_MODE
         value: live
       - key: AIRWISE_ENABLE_CAMS_FORECAST
-        value: "false"
+        value: "true"
       - key: AIRWISE_ENABLE_OPEN_METEO_WEATHER
         value: "false"
       - key: AIRWISE_OPEN_METEO_NON_COMMERCIAL_CONFIRMED
