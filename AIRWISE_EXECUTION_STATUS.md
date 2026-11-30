@@ -9,7 +9,8 @@
 - The frontend now preserves a sanitized backend `503 SOURCE_UNAVAILABLE` reason instead of presenting every provider/configuration failure as a cold-start message.
 - Verification: backend `70 passed`; focused geospatial/provider suites `14 passed` and `10 passed`; frontend `46 passed`, typecheck passed, and production build passed. Pack validation passed with Python 3.13. One existing Starlette/httpx deprecation warning remains.
 - Local live evidence: OpenAQ key authentication/schema verified but no stations in the tested coarse Patna/Delhi areas; NASA FIRMS authentication/schema verified with zero detections in the tested Patna day; CPCB/data.gov.in timed out at 8s and 18s, so its authentication is unverified. CAMS/weather/IMD/OpenAI remain intentionally off in the local env.
-- Production was rechecked after the latest push: API liveness is healthy, readiness is degraded, all environmental sources remain disabled in the currently running Render process, and `/air/summary` returns `503`. The deployed frontend still serves the pre-recovery asset hash, so Render has not consumed the pushed Blueprint/code revision.
+- The first post-push production check observed the old Render process; after Blueprint sync, the current production check is healthy: `/api/v1/health` is `200` with `readiness=ready`, `/air/summary` and `/air/forecast` return `200` with `record_type=forecast` and `provider=open_meteo_cams`, `/plan` and deterministic `/assistant/message` return `200`, and `/source-status` reports CAMS `available`. The API is now operational for the guest/core path.
+- Optional adapters remain intentionally disabled until their own credentials/terms are provisioned: CPCB, OpenAQ, NASA FIRMS, IMD, weather context, and OpenAI. Persistent database storage is still `not_configured`; guest operation remains available.
 
 ## Recovery verification — 2026-11-30
 
