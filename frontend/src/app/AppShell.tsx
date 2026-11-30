@@ -34,6 +34,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     busy,
     error,
     announcement,
+    locationStatus,
+    locationMessage,
     selectCity,
     refreshAll,
   } = useAir();
@@ -166,6 +168,38 @@ export function AppShell({ children }: { children: ReactNode }) {
                   connectivity returns; previously loaded or device-saved items remain viewable.
                 </div>
               </div>
+            </div>
+          )}
+
+          {locationMessage && locationStatus !== 'idle' && (
+            <div
+              className={`status-banner ${
+                locationStatus === 'success'
+                  ? 'status-banner--success'
+                  : 'status-banner--warning'
+              }`}
+              role={locationStatus === 'pending' ? 'status' : 'status'}
+            >
+              <div className="status-banner-main">
+                <Icon name={locationStatus === 'success' ? 'check' : 'pin'} size={18} />
+                <div>
+                  <strong>
+                    {locationStatus === 'pending'
+                      ? 'Getting coarse location'
+                      : locationStatus === 'success'
+                        ? 'Location selected'
+                        : 'Manual location available'}
+                  </strong>
+                  {' '}{locationMessage}
+                </div>
+              </div>
+              {locationStatus !== 'pending' && locationStatus !== 'success' && (
+                <div className="status-banner-actions">
+                  <RouteLink to="/explore" className="btn btn--sm btn--secondary">
+                    Choose city or enter coordinates
+                  </RouteLink>
+                </div>
+              )}
             </div>
           )}
 

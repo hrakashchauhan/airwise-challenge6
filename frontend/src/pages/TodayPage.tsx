@@ -113,6 +113,19 @@ export function TodayPage() {
       p.city.toLowerCase() === city.city.toLowerCase() &&
       Math.abs(p.latitude - city.latitude) < 0.02,
   );
+  const hasFreshGroundModelConflict =
+    stationLead &&
+    (summary.record_type === 'forecast' || summary.record_type === 'model_estimate') &&
+    camsPrimary &&
+    stationPrimary &&
+    stationPrimary.value !== null &&
+    camsPrimary.value !== null &&
+    ((stationPrimary.value >= 60 && camsPrimary.value < 60) ||
+      (stationPrimary.value < 60 && camsPrimary.value >= 60));
+  const isStaleDisplay =
+    leadSummary.quality_status === 'stale' ||
+    freshness.state === 'stale' ||
+    (stationLead?.freshness || '').toLowerCase() === 'stale';
 
   return (
     <div className="page-stack">
@@ -168,6 +181,41 @@ export function TodayPage() {
         </section>
       )}
 
+      {isStaleDisplay && (
+        <div className="status-banner status-banner--warning" role="status">
+          <div className="status-banner-main">
+            <Icon name="alert" size={18} />
+            <span>
+              <strong>Stale evidence.</strong> The displayed reading may no longer represent current conditions.
+              Use the timestamp and provider details before acting.
+            </span>
+          </div>
+        </div>
+      )}
+      {hasFreshGroundModelConflict && (
+        <div className="status-banner status-banner--warning" role="status">
+          <div className="status-banner-main">
+            <Icon name="alert" size={18} />
+            <span>
+              <strong>Sources disagree.</strong> A recent ground station reports a different concentration
+              range from the regional model. The more concerning fresh station evidence is shown, while
+              both sources remain labeled; guidance is conditional rather than a statement of street-level safety.
+            </span>
+          </div>
+        </div>
+      )}
+      {isUnavailable && !busy && (
+        <div className="status-banner status-banner--warning" role="status">
+          <div className="status-banner-main">
+            <Icon name="info" size={18} />
+            <span>
+              <strong>No current environmental reading.</strong> No verified usable concentration is available
+              for this location; missing data is not zero.
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Primary Today Hero */}
       <section className="today-hero" aria-labelledby="today-city-heading">
         <div className="today-hero-top">
@@ -208,7 +256,7 @@ export function TodayPage() {
         </div>
 
         {busy ? (
-          <div className="skeleton-grid" aria-label="Loading air-quality readings">
+          <div className="skeleton-grid" role="status" aria-live="polite" aria-busy="true" aria-label="Loading air-quality readings">
             <div className="skeleton-block" />
             <div className="skeleton-block" />
             <div className="skeleton-block" />

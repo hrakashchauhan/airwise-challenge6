@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ErrorBoundary } from '../app/ErrorBoundary';
 import App from './App';
@@ -157,6 +157,67 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
 
     fireEvent.change(screen.getByLabelText('Selected city'), { target: { value: 'Mumbai' } });
     expect(await screen.findByRole('heading', { name: 'Mumbai', level: 1 })).toBeInTheDocument();
+  });
+
+  it('shows geolocation timeout and keeps the manual location fallback available', async () => {
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: (_ok: PositionCallback, err: PositionErrorCallback) => {
+          err({
+            code: 3,
+            message: 'Timeout',
+            PERMISSION_DENIED: 1,
+            POSITION_UNAVAILABLE: 2,
+            TIMEOUT: 3,
+          } as GeolocationPositionError);
+        },
+      },
+    });
+
+    render(<App />);
+    await userEvent.click(screen.getByRole('button', { name: /Use my location/i }));
+
+    expect(screen.getByText(/Location request timed out/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Choose city or enter coordinates/i })).toBeInTheDocument();
+  });
+
+  it('labels stale evidence and no-data states without inventing a live reading', async () => {
+    vi.stubEnv('VITE_DATA_MODE', 'live');
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/health')) {
+        return new Response(JSON.stringify({ status: 'ok', api_version: '1.0.0', readiness: 'degraded' }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/source-status')) {
+        return new Response(JSON.stringify({ sources: [] }), { status: 200 });
+      }
+      if (url.includes('/api/v1/air/summary')) {
+        return new Response(JSON.stringify({
+          location: { latitude: 28.6139, longitude: 77.209, display_name: 'Delhi' },
+          record_type: 'unknown',
+          source: { provider: 'none', source_name: 'No verified source', data_kind: 'unavailable' },
+          retrieved_at: new Date().toISOString(),
+          pollutants: [],
+          quality_status: 'unavailable',
+          limitations: ['No provider returned a usable reading.'],
+        }), { status: 200 });
+      }
+      if (url.includes('/api/v1/air/forecast')) {
+        return new Response(JSON.stringify({ error: { code: 'SOURCE_UNAVAILABLE', message: 'Unavailable' } }), { status: 503 });
+      }
+      if (url.endsWith('/api/v1/plan')) {
+        return new Response(JSON.stringify({
+          plan_id: 'general', rule_version: 'test', record_type: 'unknown', actions: [], limitations: [],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Not found' } }), { status: 404 });
+    }));
+
+    render(<App />);
+    expect(await screen.findAllByText(/No current environmental reading/i)).not.toHaveLength(0);
+    expect(screen.queryByText(/DEMO — NOT LIVE DATA/i)).not.toBeInTheDocument();
   });
 
   it('supports location exploration search, honest no-results state, and map/table switcher (LOC-02)', async () => {
@@ -416,7 +477,10 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     expect((await screen.findAllByText('84.2')).length).toBeGreaterThan(0);
     expect(screen.getByText('MODEL FORECAST')).toBeInTheDocument();
     expect(screen.getByText('Not reported')).toBeInTheDocument();
-    expect(screen.getByText('Shift brisk walk to midday')).toBeInTheDocument();
+    await waitFor(
+      () => expect(screen.getByText('Shift brisk walk to midday')).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
     expect(screen.getByText(/API process healthy - daily forecast ready \(v1.0.0\)/)).toBeInTheDocument();
     expect(screen.getByText(/1 missing interval shown as gaps/i)).toBeInTheDocument();
 

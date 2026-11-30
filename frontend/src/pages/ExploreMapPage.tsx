@@ -26,6 +26,8 @@ export function ExploreMapPage() {
     sourceNote,
     recentLocations,
     devicePlaces,
+    locationStatus,
+    locationMessage,
     selectCity,
     requestBrowserLocation,
     clearRecentLocationHistory,
@@ -256,6 +258,21 @@ export function ExploreMapPage() {
           <span>Use my coarse location</span>
         </button>
       </div>
+      {locationMessage && (
+        <div
+          className={`status-banner ${
+            locationStatus === 'success'
+              ? 'status-banner--success'
+              : 'status-banner--warning'
+          }`}
+          role="status"
+        >
+          <div className="status-banner-main">
+            <Icon name={locationStatus === 'success' ? 'check' : 'pin'} size={18} />
+            <span>{locationMessage}</span>
+          </div>
+        </div>
+      )}
 
       <div className="explore-grid">
         {/* Left column: Search, Recent Locations, Custom Coordinates */}
@@ -284,6 +301,7 @@ export function ExploreMapPage() {
                     id="explore-city-search"
                     type="search"
                     className="input"
+                    aria-describedby="place-search-help"
                     value={query}
                     onChange={(e) => {
                       setQuery(e.target.value);
@@ -488,7 +506,7 @@ export function ExploreMapPage() {
                 coordinates to query the regional CAMS ~45 km forecast grid directly.
               </p>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
+              <div className="manual-coordinates-grid">
                 <div className="field">
                   <label className="field-label" htmlFor="coord-lat">
                     Latitude (°N)
@@ -621,6 +639,13 @@ export function ExploreMapPage() {
                 </p>
               ) : nearbyAir ? (
                 <>
+                  {nearbyAir.ground_observations.some((station) =>
+                    station.freshness.toLowerCase() === 'stale',
+                  ) && (
+                    <p className="field-error" role="status">
+                      Stale station evidence is present. Do not treat older timestamps as current conditions.
+                    </p>
+                  )}
                   {nearbyAir.ground_observations.length === 0 ? (
                     <p className="text-secondary" role="status">
                       No current supported ground-station concentration was returned within the search radius.

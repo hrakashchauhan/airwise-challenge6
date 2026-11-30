@@ -105,6 +105,8 @@ type AirContextValue = {
   busy: boolean;
   error: string;
   announcement: string;
+  locationStatus: 'idle' | 'pending' | 'success' | 'denied' | 'timeout' | 'unavailable';
+  locationMessage: string;
   persona: PersonaCode;
   budget: BudgetCode;
   routines: RoutineActivity[];
@@ -174,6 +176,10 @@ export function AirProvider({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [announcement, setAnnouncement] = useState('');
+  const [locationStatus, setLocationStatus] = useState<
+    'idle' | 'pending' | 'success' | 'denied' | 'timeout' | 'unavailable'
+  >('idle');
+  const [locationMessage, setLocationMessage] = useState('');
 
   const [persona, setPersonaState] = useState<PersonaCode>('resident');
   const [budget, setBudget] = useState<BudgetCode>('no_cost');
@@ -201,6 +207,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
   );
 
   const wasSignedInRef = useRef(Boolean(user));
+  const locationRequestSequence = useRef(0);
 
   // Sync preferences when cloudPreferences hydrates, and reset on sign-out
   useEffect(() => {
@@ -355,11 +362,25 @@ export function AirProvider({ children }: { children: ReactNode }) {
       activeFetchController.current?.abort();
       const controller = new AbortController();
       activeFetchController.current = controller;
+      const latestInputs = planInputsRef.current;
 
       setBusy(true);
       setError('');
+      setForecast(null);
+      setPlan(generalPreparednessPlan(
+        latestInputs.persona,
+        latestInputs.budget,
+        latestInputs.routines,
+        latestInputs.indoor,
+        { goals: latestInputs.goals, timeOfDay: latestInputs.timeOfDay },
+      ));
+      setSummary(unavailableSummary(
+        targetCity.city,
+        targetCity.latitude,
+        targetCity.longitude,
+        'Loading verified environmental context for the selected location.',
+      ));
 
-      const latestInputs = planInputsRef.current;
       const localPreparednessPlan = () =>
         generalPreparednessPlan(
           latestInputs.persona,
@@ -495,6 +516,9 @@ export function AirProvider({ children }: { children: ReactNode }) {
       setPlan(generalPreparednessPlan(persona, budget, routines, indoor, { goals, timeOfDay }));
       return;
     }
+    // A location change can arrive before the new summary. Do not carry
+    // a previous location's plan or result into the new selection.
+    setPlan(generalPreparednessPlan(persona, budget, routines, indoor, { goals, timeOfDay }));
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       api
@@ -521,7 +545,7 @@ export function AirProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [persona, budget, routines, goals, timeOfDay, indoor]);
+  }, [persona, budget, routines, goals, timeOfDay, indoor, city.latitude, city.longitude, summary]);
 
   const dismissWelcome = useCallback(() => {
     markWelcomeDismissed();
@@ -529,6 +553,9 @@ export function AirProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const selectCity = useCallback((next: City, options?: { announce?: boolean }) => {
+    locationRequestSequence.current += 1;
+    setLocationStatus('idle');
+    setLocationMessage('');
     setCity(next);
     // Browser-derived coordinates stay in memory until the person explicitly saves a place or check.
     if (next.precision !== 'browser_approximate') {
@@ -544,12 +571,26 @@ export function AirProvider({ children }: { children: ReactNode }) {
 
   const requestBrowserLocation = useCallback(() => {
     if (!navigator.geolocation) {
-      setAnnouncement('Browser geolocation is not available. Choose a city manually instead.');
+      const message = 'Browser geolocation is not available. Choose a city manually instead.';
+      setLocationStatus('unavailable');
+      setLocationMessage(message);
       return;
     }
-    setAnnouncement('Waiting for browser location permission…');
+    const requestId = ++locationRequestSequence.current;
+    const waitingMessage = 'Waiting for browser location permission…';
+    setLocationStatus('pending');
+    setLocationMessage(waitingMessage);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (requestId !== locationRequestSequence.current) return;
+        if (!Number.isFinite(pos.coords.latitude) || !Number.isFinite(pos.coords.longitude) ||
+            pos.coords.latitude < -90 || pos.coords.latitude > 90 ||
+            pos.coords.longitude < -180 || pos.coords.longitude > 180) {
+          const message = 'Browser location returned invalid coordinates. Choose a city manually.';
+          setLocationStatus('unavailable');
+          setLocationMessage(message);
+          return;
+        }
         const picked: City = {
           city: 'Approximate location',
           state: 'Browser location',
@@ -558,16 +599,23 @@ export function AirProvider({ children }: { children: ReactNode }) {
           precision: 'browser_approximate',
         };
         selectCity(picked, { announce: false });
-        setAnnouncement(
-          'Approximate location selected. Coordinates are used to request air context and are not stored unless you save a check.',
-        );
+        const successMessage =
+          'Approximate location selected. Coordinates are used to request air context and are not stored unless you save a check.';
+        setLocationStatus('success');
+        setLocationMessage(successMessage);
+        setAnnouncement(successMessage);
       },
       (err) => {
-        setAnnouncement(
-          err.code === 1
-            ? 'Location permission was declined. You can search or select any city manually.'
-            : 'Could not determine browser location. You can search or select a city manually.',
-        );
+        if (requestId !== locationRequestSequence.current) return;
+        const denied = err.code === 1;
+        const timedOut = err.code === 3;
+        const message = denied
+          ? 'Location permission was declined. You can search or select any city manually.'
+          : timedOut
+            ? 'Location request timed out. You can search or select any city manually.'
+            : 'Could not determine browser location. You can search or select a city manually.';
+        setLocationStatus(denied ? 'denied' : timedOut ? 'timeout' : 'unavailable');
+        setLocationMessage(message);
       },
       { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 },
     );
@@ -796,6 +844,8 @@ export function AirProvider({ children }: { children: ReactNode }) {
       busy,
       error,
       announcement,
+      locationStatus,
+      locationMessage,
       persona,
       budget,
       routines,
@@ -844,6 +894,8 @@ export function AirProvider({ children }: { children: ReactNode }) {
       dismissWelcome,
       doneActionIds,
       error,
+      locationStatus,
+      locationMessage,
       forecast,
       forecastHours,
       goals,

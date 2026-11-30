@@ -102,6 +102,10 @@ export function PlanPage() {
   const planHasAirData = ['observation', 'forecast', 'model_estimate'].includes(plan.record_type);
   const isUnavailable =
     (summary.record_type === 'unknown' || summary.quality_status === 'unavailable') && !planHasAirData;
+  const isStale = summary.quality_status === 'stale';
+  const hasConflict =
+    plan.record_type === 'observation' &&
+    (summary.record_type === 'forecast' || summary.record_type === 'model_estimate');
 
   const toggleIndoorKey = (key: keyof IndoorContextState) => {
     setIndoor({ ...indoor, [key]: !indoor[key] });
@@ -109,6 +113,30 @@ export function PlanPage() {
 
   return (
     <div className="page-stack">
+      {isUnavailable && (
+        <div className="status-banner status-banner--warning" role="status">
+          <div className="status-banner-main">
+            <Icon name="info" size={18} />
+            <span><strong>No current environmental reading.</strong> These are general preparedness steps, not location-triggered advice.</span>
+          </div>
+        </div>
+      )}
+      {isStale && (
+        <div className="status-banner status-banner--warning" role="status">
+          <div className="status-banner-main">
+            <Icon name="alert" size={18} />
+            <span><strong>Stale evidence.</strong> Recheck the source timestamp before relying on this plan for today.</span>
+          </div>
+        </div>
+      )}
+      {hasConflict && (
+        <div className="status-banner status-banner--warning" role="status">
+          <div className="status-banner-main">
+            <Icon name="alert" size={18} />
+            <span><strong>Sources differ.</strong> Plan steps remain conditional and should not treat a regional model or lower value as current street-level safety.</span>
+          </div>
+        </div>
+      )}
       <div className="section-header" style={{ marginBottom: 0 }}>
         <div className="section-header-copy">
           <span className="eyebrow">DETERMINISTIC DAILY PLANNING</span>
