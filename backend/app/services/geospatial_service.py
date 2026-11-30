@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 from collections import defaultdict
 
 from app.adapters.base import parse_and_validate_bbox
 from app.adapters.data_gov_cpcb import CpcbOgdAdapter
 from app.adapters.nasa_firms import NasaFirmsAdapter
 from app.adapters.open_meteo_weather import OpenMeteoWeatherAdapter
-from app.adapters.openaq_v3 import OpenAQv3Adapter
+from app.adapters.openaq_v3 import OpenAQLocationRecord, OpenAQv3Adapter
 from app.adapters.places_geocoder import GEOBOUNDARIES_ATTRIBUTION, OSM_ODBL_ATTRIBUTION, PlacesGeocoderAdapter
 from app.config import Settings
 from app.errors import APIError
@@ -164,41 +165,102 @@ class GeospatialService:
 
         want_cpcb = provider in (None, "", "all", "cpcb_ogd")
         want_openaq = provider in (None, "", "all", "openaq_v3")
+        center_lat = (bbox[1] + bbox[3]) / 2
+        center_lon = (bbox[0] + bbox[2]) / 2
 
+        async def load_cpcb() -> tuple[list[MapStationItem], bool, list[str]]:
+            cpcb_rows, stale = await self._cpcb.fetch_stations(bbox=bbox, limit=min(limit, 300))
+            located_rows = [row for row in cpcb_rows if row.latitude is not None and row.longitude is not None]
+            out = [cpcb_record_to_map_station(row) for row in located_rows]
+            notes: list[str] = []
+            if len(located_rows) < len(cpcb_rows):
+                notes.append("CPCB station records without verified coordinates were omitted from the map.")
+            if self._cpcb.last_fetch_was_truncated:
+                notes.append("CPCB query reached its bounded raw-record window; stations outside that window may be omitted.")
+            return out, stale, notes
+
+        async def load_openaq() -> tuple[list[MapStationItem], bool, list[str]]:
+            oaq_rows, stale = await self._openaq.fetch_locations_in_bbox(bbox=bbox, limit=min(limit, 200))
+            notes: list[str] = []
+            if self._openaq.last_bbox_fetch_truncated:
+                notes.append("OpenAQ bbox results reached the configured page cap; station coverage may be incomplete.")
+
+            freshness_rank = {"fresh": 0, "delayed": 1, "unknown": 2, "stale": 3}
+            candidates = sorted(
+                oaq_rows,
+                key=lambda row: (
+                    freshness_rank.get(row.freshness, 2),
+                    ((row.latitude - center_lat) ** 2 + (row.longitude - center_lon) ** 2),
+                ),
+            )
+            enrichment_limit = min(8, len(candidates))
+            if len(candidates) > enrichment_limit:
+                notes.append(
+                    f"Latest readings were checked for {enrichment_limit} OpenAQ locations; remaining map markers show station metadata only."
+                )
+
+            latest_results = await asyncio.gather(
+                *(
+                    self._openaq.enrich_location_with_latest(location)
+                    for location in candidates[:enrichment_limit]
+                ),
+                return_exceptions=True,
+            )
+            enriched_by_id: dict[int, OpenAQLocationRecord] = {}
+            for location, latest in zip(candidates[:enrichment_limit], latest_results, strict=True):
+                if isinstance(latest, BaseException):
+                    notes.append(
+                        f"OpenAQ latest readings unavailable for {location.station_name}: "
+                        f"{getattr(latest, 'message', str(latest))}"
+                    )
+                    continue
+                enriched_by_id[location.openaq_location_id] = latest
+
+            out: list[MapStationItem] = []
+            for location in candidates:
+                latest = enriched_by_id.get(location.openaq_location_id, location)
+                station = openaq_record_to_map_station(latest)
+                out.append(station)
+            return out, stale, notes
+
+        source_tasks: dict[asyncio.Task[tuple[list[MapStationItem], bool, list[str]]], str] = {}
         if want_cpcb:
             if self._cpcb.is_configured():
-                try:
-                    cpcb_rows, stale = await self._cpcb.fetch_stations(bbox=bbox, limit=min(limit, 300))
-                    located_rows = [row for row in cpcb_rows if row.latitude is not None and row.longitude is not None]
-                    stations.extend(cpcb_record_to_map_station(row) for row in located_rows)
-                    if len(located_rows) < len(cpcb_rows):
-                        limitations.append("CPCB station records without verified coordinates were omitted from the map.")
-                    sources_queried.append("cpcb_ogd")
-                    any_stale = any_stale or stale
-                    if self._cpcb.last_fetch_was_truncated:
-                        limitations.append(
-                            "CPCB query reached its bounded raw-record window; stations outside that window may be omitted."
-                        )
-                except UpstreamAdapterError as exc:
-                    limitations.append(f"CPCB data.gov.in station query error: {exc.message}")
+                task = asyncio.create_task(load_cpcb())
+                source_tasks[task] = "cpcb_ogd"
             else:
                 limitations.append("CPCB data.gov.in adapter disabled or API key/resource ID unconfigured.")
-
         if want_openaq:
             if self._openaq.is_configured():
-                try:
-                    oaq_rows, stale = await self._openaq.fetch_locations_in_bbox(bbox=bbox, limit=min(limit, 200))
-                    stations.extend(openaq_record_to_map_station(r) for r in oaq_rows)
-                    sources_queried.append("openaq_v3")
-                    any_stale = any_stale or stale
-                    if getattr(self._openaq, "last_bbox_fetch_truncated", False):
-                        limitations.append(
-                            "OpenAQ bbox results reached the configured page cap; station coverage may be incomplete."
-                        )
-                except UpstreamAdapterError as exc:
-                    limitations.append(f"OpenAQ v3 bbox query error: {exc.message}")
+                task = asyncio.create_task(load_openaq())
+                source_tasks[task] = "openaq_v3"
             else:
                 limitations.append("OpenAQ v3 adapter disabled or API key unconfigured.")
+
+        if source_tasks:
+            deadline = min(max(2.0, self._settings.upstream_timeout_seconds + 2.0), 15.0)
+            done, pending = await asyncio.wait(set(source_tasks), timeout=deadline)
+            for task in done:
+                source_name = source_tasks[task]
+                try:
+                    source_stations, stale, source_notes = task.result()
+                except (APIError, UpstreamAdapterError) as exc:
+                    limitations.append(f"{source_name} station query error: {getattr(exc, 'message', str(exc))}")
+                    continue
+                stations.extend(source_stations)
+                sources_queried.append(source_name)
+                any_stale = any_stale or stale
+                limitations.extend(source_notes)
+            for task in pending:
+                source_name = source_tasks[task]
+                if source_name == "cpcb_ogd":
+                    self._cpcb.mark_request_timeout("CPCB query exceeded the shared map-station deadline.")
+                elif source_name == "openaq_v3":
+                    self._openaq.mark_request_timeout("OpenAQ query exceeded the shared map-station deadline.")
+                limitations.append(f"{source_name} station query did not finish within the shared deadline.")
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
         if pollutant:
             filtered = [st for st in stations if any(p.pollutant == pollutant for p in st.pollutants)]

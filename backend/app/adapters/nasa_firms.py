@@ -16,8 +16,11 @@ from app.adapters.base import (
     BoundedTTLCache,
     GlobalRateBudget,
     ProviderCircuitBreaker,
+    ProviderOutcome,
+    classify_provider_failure,
     evaluate_freshness,
 )
+from app.errors import APIError
 from app.adapters.open_meteo_cams import UpstreamAdapterError
 from app.logging_utils import emit_event
 
@@ -87,6 +90,8 @@ class NasaFirmsAdapter:
         self._last_success_at: datetime | None = None
         self._last_fetch_was_truncated = False
         self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
+        self._outcome: ProviderOutcome = "pending" if self.is_configured() else "disabled"
+        self._authentication_rejected = False
         self._last_note: str = self._initial_note()
 
     def _initial_note(self) -> str:
@@ -113,15 +118,42 @@ class NasaFirmsAdapter:
 
     def health(self) -> AdapterHealth:
         if not self.is_configured():
-            return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="disabled",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome="disabled",
+                authentication_rejected=self._authentication_rejected,
+            )
         if self._breaker.is_open() and self._result_status != "stale":
-            return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="unavailable",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome=self._outcome,
+                authentication_rejected=self._authentication_rejected,
+            )
         return AdapterHealth(
             provider=self.provider_name,
             status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
+            outcome=self._outcome,
+            authentication_rejected=self._authentication_rejected,
         )
+
+    def _record_failure(
+        self,
+        code: str,
+        *,
+        is_timeout: bool = False,
+        status_code: int | None = None,
+    ) -> None:
+        self._result_status = "unavailable"
+        self._outcome = classify_provider_failure(code, is_timeout=is_timeout, status_code=status_code)
+        self._authentication_rejected = code == "UPSTREAM_AUTH_ERROR"
 
     async def fetch_hotspots(
         self,
@@ -132,12 +164,14 @@ class NasaFirmsAdapter:
         limit: int = 250,
     ) -> tuple[list[FireHotspotRecord], bool]:
         if not self._enabled:
+            self._outcome = "disabled"
             raise UpstreamAdapterError("NASA_FIRMS_NOT_CONFIGURED", self._initial_note())
 
         selected_source = (source or self._source or "").strip().upper()
         if selected_source not in NASA_FIRMS_SOURCES:
             raise UpstreamAdapterError("NASA_FIRMS_INVALID_SOURCE", "NASA FIRMS source is not an allowlisted product.")
         if not self._map_key:
+            self._outcome = "disabled"
             raise UpstreamAdapterError("NASA_FIRMS_NOT_CONFIGURED", self._initial_note())
 
         min_lon, min_lat, max_lon, max_lat = bbox
@@ -156,12 +190,19 @@ class NasaFirmsAdapter:
                 records, provider_truncated = stale.value
                 self._last_fetch_was_truncated = provider_truncated or len(records) > clamped_limit
                 self._result_status = "stale"
+                self._outcome = "stale_cache"
                 self._last_note = "Serving cached NASA FIRMS hotspot context while the upstream circuit is open."
                 return records[:clamped_limit], True
             self._result_status = "unavailable"
+            self._outcome = "provider_error"
             raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "NASA FIRMS circuit breaker open.")
 
-        await self._budget.acquire_or_raise(self.provider_name)
+        try:
+            await self._budget.acquire_or_raise(self.provider_name)
+        except APIError as exc:
+            self._record_failure(exc.code)
+            self._last_note = exc.message
+            raise
         assert self._map_key
         area_expr = f"{round(min_lon, 3)},{round(min_lat, 3)},{round(max_lon, 3)},{round(max_lat, 3)}"
         url = f"{NASA_FIRMS_AREA_CSV}/{self._map_key}/{selected_source}/{area_expr}/{clamped_days}"
@@ -174,24 +215,30 @@ class NasaFirmsAdapter:
                 async with httpx.AsyncClient(**client_kwargs) as client:
                     response = await client.get(url)
             except httpx.TimeoutException as exc:
+                self._record_failure("UPSTREAM_TIMEOUT", is_timeout=True)
                 self._last_note = "NASA FIRMS request timed out."
                 raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
             except httpx.HTTPError as exc:
+                self._record_failure("UPSTREAM_NETWORK_ERROR")
                 self._last_note = "NASA FIRMS request failed."
                 raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
 
             if response.status_code in (401, 403):
+                self._record_failure("UPSTREAM_AUTH_ERROR", status_code=response.status_code)
                 self._last_note = "NASA FIRMS rejected MAP_KEY."
                 raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
             if response.status_code >= 400:
+                self._record_failure("UPSTREAM_HTTP_ERROR", status_code=response.status_code)
                 self._last_note = f"NASA FIRMS returned HTTP {response.status_code}."
                 raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
 
             content_length = response.headers.get("Content-Length")
             if content_length and content_length.isdigit() and int(content_length) > _MAX_RESPONSE_BYTES:
+                self._record_failure("UPSTREAM_RESPONSE_TOO_LARGE")
                 self._last_note = "NASA FIRMS response exceeded the configured size limit."
                 raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
             if len(response.content) > _MAX_RESPONSE_BYTES:
+                self._record_failure("UPSTREAM_RESPONSE_TOO_LARGE")
                 self._last_note = "NASA FIRMS response exceeded the configured size limit."
                 raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
 
@@ -201,20 +248,23 @@ class NasaFirmsAdapter:
             self._breaker.record_success()
             self._last_success_at = datetime.now(timezone.utc)
             self._result_status = "available"
+            self._outcome = "data" if records else "empty"
+            self._authentication_rejected = False
             self._last_note = (
                 f"Fetched {len(records)} NASA FIRMS {selected_source} satellite hotspot detections."
                 + (" Bounded result window reached; coverage may be incomplete." if self._last_fetch_was_truncated else "")
             )
             emit_event(logger, logging.INFO, "source_fetch_succeeded", dependency=self.provider_name, status_code=200)
             return records[:clamped_limit], False
-        except UpstreamAdapterError:
+        except UpstreamAdapterError as exc:
             self._breaker.record_failure()
-            self._result_status = "unavailable"
+            self._record_failure(exc.code, is_timeout=exc.is_timeout)
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
                 records, provider_truncated = stale.value
                 self._last_fetch_was_truncated = provider_truncated or len(records) > clamped_limit
                 self._result_status = "stale"
+                self._outcome = "stale_cache"
                 self._last_note = "Serving cached NASA FIRMS hotspot context after upstream interruption."
                 return records[:clamped_limit], True
             raise

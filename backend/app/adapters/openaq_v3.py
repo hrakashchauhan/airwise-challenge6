@@ -15,8 +15,11 @@ from app.adapters.base import (
     BoundedTTLCache,
     GlobalRateBudget,
     ProviderCircuitBreaker,
+    ProviderOutcome,
+    classify_provider_failure,
     evaluate_freshness,
 )
+from app.errors import APIError
 from app.adapters.open_meteo_cams import UpstreamAdapterError
 from app.logging_utils import emit_event
 
@@ -125,6 +128,8 @@ class OpenAQv3Adapter:
         self._last_bbox_fetch_truncated = False
         self._last_near_fetch_truncated = False
         self._result_status: Literal["loading", "available", "stale", "unavailable"] = "loading"
+        self._outcome: ProviderOutcome = "pending" if self.is_configured() else "disabled"
+        self._authentication_rejected = False
         self._last_note: str = self._initial_note()
 
     @property
@@ -163,22 +168,61 @@ class OpenAQv3Adapter:
 
     def health(self) -> AdapterHealth:
         if not self._enabled or not self._api_key:
-            return AdapterHealth(provider=self.provider_name, status="disabled", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="disabled",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome="disabled",
+                authentication_rejected=self._authentication_rejected,
+            )
         if self._breaker.is_open() and self._result_status != "stale":
-            return AdapterHealth(provider=self.provider_name, status="unavailable", last_success_at=self._last_success_at, note=self._last_note)
+            return AdapterHealth(
+                provider=self.provider_name,
+                status="unavailable",
+                last_success_at=self._last_success_at,
+                note=self._last_note,
+                outcome=self._outcome,
+                authentication_rejected=self._authentication_rejected,
+            )
         return AdapterHealth(
             provider=self.provider_name,
             status=self._result_status,
             last_success_at=self._last_success_at,
             note=self._last_note,
+            outcome=self._outcome,
+            authentication_rejected=self._authentication_rejected,
         )
+
+    def _record_failure(
+        self,
+        code: str,
+        *,
+        is_timeout: bool = False,
+        status_code: int | None = None,
+    ) -> None:
+        self._result_status = "unavailable"
+        self._outcome = classify_provider_failure(code, is_timeout=is_timeout, status_code=status_code)
+        self._authentication_rejected = code == "UPSTREAM_AUTH_ERROR"
+
+    def mark_request_timeout(self, note: str) -> None:
+        """Record a caller's shared deadline expiring while an OpenAQ query is pending."""
+        self._breaker.record_failure()
+        self._record_failure("UPSTREAM_TIMEOUT", is_timeout=True)
+        self._last_note = note
 
     async def _request_json(self, path: str, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.is_configured():
+            self._outcome = "disabled"
             raise UpstreamAdapterError("OPENAQ_NOT_CONFIGURED", self._initial_note())
         if self._breaker.is_open():
             raise UpstreamAdapterError("UPSTREAM_CIRCUIT_OPEN", "OpenAQ v3 circuit breaker open.")
-        await self._budget.acquire_or_raise(self.provider_name)
+        try:
+            await self._budget.acquire_or_raise(self.provider_name)
+        except APIError as exc:
+            self._record_failure(exc.code)
+            self._last_note = exc.message
+            raise
         assert self._api_key
 
         url = f"{OPENAQ_V3_BASE}{path}"
@@ -196,33 +240,35 @@ class OpenAQv3Adapter:
                         await asyncio.sleep(self._retry_base_delay_seconds * (2**attempt))
                         continue
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_TIMEOUT", is_timeout=True)
                     self._last_note = "OpenAQ v3 request timed out."
                     raise UpstreamAdapterError("UPSTREAM_TIMEOUT", self._last_note, is_timeout=True) from exc
                 except httpx.HTTPError as exc:
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_NETWORK_ERROR")
                     self._last_note = "OpenAQ v3 network request failed."
                     raise UpstreamAdapterError("UPSTREAM_ERROR", self._last_note) from exc
 
                 content_length = response.headers.get("Content-Length")
                 if content_length and content_length.isdigit() and int(content_length) > _MAX_RESPONSE_BYTES:
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_RESPONSE_TOO_LARGE")
                     self._last_note = "OpenAQ v3 response exceeded the configured size limit."
                     raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
                 if len(response.content) > _MAX_RESPONSE_BYTES:
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_RESPONSE_TOO_LARGE")
                     self._last_note = "OpenAQ v3 response exceeded the configured size limit."
                     raise UpstreamAdapterError("UPSTREAM_RESPONSE_TOO_LARGE", self._last_note)
 
                 if response.status_code in (401, 403):
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_AUTH_ERROR", status_code=response.status_code)
                     self._last_note = "OpenAQ v3 rejected API key."
                     raise UpstreamAdapterError("UPSTREAM_AUTH_ERROR", self._last_note)
                 if response.status_code == 404:
+                    self._record_failure("UPSTREAM_NOT_FOUND", status_code=404)
+                    self._last_note = f"OpenAQ v3 resource not found: {path}"
                     raise UpstreamAdapterError("UPSTREAM_NOT_FOUND", f"OpenAQ v3 resource not found: {path}")
                 if response.status_code == 429 or response.status_code >= 500:
                     if attempt < self._max_retries:
@@ -233,33 +279,38 @@ class OpenAQv3Adapter:
                         await asyncio.sleep(delay)
                         continue
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_HTTP_ERROR", status_code=response.status_code)
                     self._last_note = f"OpenAQ v3 returned HTTP {response.status_code}."
                     raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", self._last_note)
                 if response.status_code >= 400:
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_BAD_RESPONSE", status_code=response.status_code)
                     self._last_note = f"OpenAQ v3 rejected query with HTTP {response.status_code}."
                     raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", self._last_note)
 
+                self._authentication_rejected = False
                 try:
                     payload = response.json()
                 except ValueError as exc:
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_INVALID_JSON")
                     raise UpstreamAdapterError("UPSTREAM_INVALID_JSON", "OpenAQ v3 returned invalid JSON.") from exc
 
                 if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
                     self._breaker.record_failure()
-                    self._result_status = "unavailable"
+                    self._record_failure("UPSTREAM_INVALID_SCHEMA")
                     raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", "OpenAQ v3 payload missing 'results' list.")
 
                 self._breaker.record_success()
                 self._last_success_at = datetime.now(timezone.utc)
                 self._result_status = "available"
+                self._outcome = "data" if payload["results"] else "empty"
+                self._authentication_rejected = False
+                self._last_note = f"OpenAQ v3 returned {len(payload['results'])} result records."
                 return payload
 
         self._result_status = "unavailable"
+        self._outcome = "provider_error"
         raise UpstreamAdapterError("UPSTREAM_ERROR", "OpenAQ v3 request failed.")
 
     async def fetch_locations_in_bbox(
@@ -293,12 +344,14 @@ class OpenAQv3Adapter:
                 + (" Bounded result window reached; geographic coverage may be incomplete." if self._last_bbox_fetch_truncated else "")
             )
             return records, False
-        except UpstreamAdapterError:
+        except UpstreamAdapterError as exc:
+            self._record_failure(exc.code, is_timeout=exc.is_timeout)
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
                 cached_rows, was_truncated = stale.value
                 self._last_bbox_fetch_truncated = bool(was_truncated)
                 self._result_status = "stale"
+                self._outcome = "stale_cache"
                 return cached_rows, True
             raise
 
@@ -321,10 +374,13 @@ class OpenAQv3Adapter:
             payload = await self._request_json(
                 "/locations",
                 params={
-                    # OpenAQ's API serializes coordinates as longitude,latitude.
-                    "coordinates": f"{round(longitude, 4)},{round(latitude, 4)}",
+                    # OpenAQ point queries use latitude,longitude. Bboxes remain
+                    # minLon,minLat,maxLon,maxLat per the API's WGS84 convention.
+                    "coordinates": f"{round(latitude, 4)},{round(longitude, 4)}",
                     "radius": min(max(1000, radius_m), 25000),
                     "limit": requested_limit,
+                    "order_by": "id",
+                    "sort_order": "desc",
                 },
             )
             result_rows = payload["results"]
@@ -336,12 +392,14 @@ class OpenAQv3Adapter:
                 + (" Bounded result window reached; geographic coverage may be incomplete." if self._last_near_fetch_truncated else "")
             )
             return records, False
-        except UpstreamAdapterError:
+        except UpstreamAdapterError as exc:
+            self._record_failure(exc.code, is_timeout=exc.is_timeout)
             stale = await self._cache.get(cache_key, allow_stale=True)
             if stale is not None:
                 cached_rows, was_truncated = stale.value
                 self._last_near_fetch_truncated = bool(was_truncated)
                 self._result_status = "stale"
+                self._outcome = "stale_cache"
                 return cached_rows, True
             raise
 
@@ -354,31 +412,58 @@ class OpenAQv3Adapter:
         loc_payload = await self._request_json(f"/locations/{location_id}")
         results = loc_payload.get("results") or []
         if not results:
+            self._record_failure("UPSTREAM_NOT_FOUND")
             raise UpstreamAdapterError("UPSTREAM_NOT_FOUND", f"OpenAQ location {location_id} not found.")
         base_loc = self._parse_location(results[0])
         if base_loc is None:
+            self._record_failure("UPSTREAM_INVALID_SCHEMA")
             raise UpstreamAdapterError("UPSTREAM_INVALID_SCHEMA", f"OpenAQ location {location_id} missing valid coordinates.")
 
         try:
-            latest_payload = await self._request_json(f"/locations/{location_id}/latest")
-            latest_rows = latest_payload.get("results") or []
+            return await self.enrich_location_with_latest(base_loc)
         except UpstreamAdapterError:
-            latest_rows = []
+            # Location metadata remains useful, but an upstream failure must
+            # never be turned into a pollutant measurement.
+            return base_loc
 
-        sensors_by_id = {s.sensor_id: s for s in base_loc.sensors.values()}
-        updated_sensors = dict(base_loc.sensors)
-        latest_obs = base_loc.observed_at
+    async def enrich_location_with_latest(self, location: OpenAQLocationRecord) -> OpenAQLocationRecord:
+        """Fetch a location's latest readings without re-fetching its metadata."""
+        cache_key = f"openaq:latest:{location.openaq_location_id}"
+        fresh = await self._cache.get(cache_key, allow_stale=False)
+        if fresh is not None:
+            return fresh.value
 
-        for item in latest_rows:
+        try:
+            latest_payload = await self._request_json(f"/locations/{location.openaq_location_id}/latest")
+        except UpstreamAdapterError as exc:
+            self._record_failure(exc.code, is_timeout=exc.is_timeout)
+            stale = await self._cache.get(cache_key, allow_stale=True)
+            if stale is not None:
+                self._result_status = "stale"
+                self._outcome = "stale_cache"
+                return stale.value
+            raise
+
+        sensors_by_id = {sensor.sensor_id: sensor for sensor in location.sensors.values()}
+        updated_sensors = dict(location.sensors)
+        latest_obs: datetime | None = None
+        usable_reading_count = 0
+
+        for item in latest_payload["results"]:
             if not isinstance(item, dict):
                 continue
             sid = item.get("sensorsId")
             val = item.get("value")
-            if not isinstance(sid, int) or sid not in sensors_by_id:
-                continue
-            if not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0:
-                continue
             obs = _parse_utc(item.get("datetime"))
+            if (
+                not isinstance(sid, int)
+                or sid not in sensors_by_id
+                or obs is None
+                or not isinstance(val, (int, float))
+                or not math.isfinite(float(val))
+                or float(val) < 0
+            ):
+                continue
             existing = sensors_by_id[sid]
             updated_sensors[existing.parameter] = OpenAQSensorReading(
                 sensor_id=sid,
@@ -388,28 +473,37 @@ class OpenAQv3Adapter:
                 averaging_period="latest_reported",
                 observed_at=obs,
             )
-            if obs is not None and (latest_obs is None or obs > latest_obs):
+            usable_reading_count += 1
+            if latest_obs is None or obs > latest_obs:
                 latest_obs = obs
 
+        observed_at = latest_obs or location.observed_at
         enriched = OpenAQLocationRecord(
-            station_id=base_loc.station_id,
-            openaq_location_id=base_loc.openaq_location_id,
-            station_name=base_loc.station_name,
-            locality=base_loc.locality,
-            country=base_loc.country,
-            latitude=base_loc.latitude,
-            longitude=base_loc.longitude,
-            provider_name=base_loc.provider_name,
-            owner_name=base_loc.owner_name,
-            is_monitor=base_loc.is_monitor,
-            is_mobile=base_loc.is_mobile,
-            source_kind=base_loc.source_kind,
-            source_url=base_loc.source_url,
-            observed_at=latest_obs,
-            freshness=evaluate_freshness(latest_obs, fresh_max_minutes=120, stale_max_minutes=720),
+            station_id=location.station_id,
+            openaq_location_id=location.openaq_location_id,
+            station_name=location.station_name,
+            locality=location.locality,
+            country=location.country,
+            latitude=location.latitude,
+            longitude=location.longitude,
+            provider_name=location.provider_name,
+            owner_name=location.owner_name,
+            is_monitor=location.is_monitor,
+            is_mobile=location.is_mobile,
+            source_kind=location.source_kind,
+            source_url=location.source_url,
+            observed_at=observed_at,
+            freshness=evaluate_freshness(observed_at, fresh_max_minutes=120, stale_max_minutes=720),
             sensors=updated_sensors,
         )
+        self._outcome = "data" if usable_reading_count else "empty"
+        self._last_note = (
+            f"OpenAQ v3 returned {usable_reading_count} supported latest sensor readings."
+            if usable_reading_count
+            else "OpenAQ v3 returned no supported latest sensor readings for this location."
+        )
         await self._cache.set(cache_key, enriched)
+        await self._cache.set(f"openaq:loc:{location.openaq_location_id}", enriched)
         return enriched
 
     async def fetch_sensor_observations(

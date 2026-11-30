@@ -7,11 +7,47 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Generic, Literal, TypeVar
+from typing import Generic, Literal, TypeAlias, TypeVar
 
 from app.errors import APIError
 
 T = TypeVar("T")
+
+ProviderOutcome: TypeAlias = Literal[
+    "pending",
+    "data",
+    "empty",
+    "stale_cache",
+    "timeout",
+    "rate_limited",
+    "network_error",
+    "provider_error",
+    "disabled",
+]
+
+
+def classify_provider_failure(
+    code: str,
+    *,
+    is_timeout: bool = False,
+    status_code: int | None = None,
+) -> ProviderOutcome:
+    """Map a sanitized upstream failure into a stable health outcome."""
+    normalized = code.upper()
+    if is_timeout or "TIMEOUT" in normalized:
+        return "timeout"
+    if status_code == 429 or normalized in {"UPSTREAM_QUOTA_PROTECTED", "UPSTREAM_RATE_LIMITED"}:
+        return "rate_limited"
+    if normalized in {
+        "UPSTREAM_NETWORK_ERROR",
+        "UPSTREAM_CONNECTION_ERROR",
+        "UPSTREAM_DNS_ERROR",
+        "UPSTREAM_ERROR",
+    }:
+        return "network_error"
+    if normalized.endswith("_NOT_CONFIGURED"):
+        return "disabled"
+    return "provider_error"
 
 
 def coarse_cache_key(prefix: str, latitude: float, longitude: float, extra: str = "") -> str:
@@ -174,3 +210,5 @@ class AdapterHealth:
     status: Literal["available", "stale", "disabled", "unavailable", "loading"]
     last_success_at: datetime | None = None
     note: str | None = None
+    outcome: ProviderOutcome | None = None
+    authentication_rejected: bool = False
