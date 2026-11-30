@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -24,6 +25,8 @@ from app.schemas.api import (
 )
 
 OPEN_METEO_AIR_QUALITY_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+_OPEN_METEO_HOSTS = {"air-quality-api.open-meteo.com", "customer-api.open-meteo.com"}
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 _POLLUTANT_FIELD_MAP: tuple[tuple[str, PollutantName], ...] = (
     ("pm2_5", "pm2_5"),
@@ -86,6 +89,32 @@ def _parse_utc_timestamp(raw_ts: Any) -> datetime:
         dt = datetime.fromisoformat(text)
     except ValueError as exc:
         raise UpstreamAdapterError("SOURCE_PAYLOAD_REJECTED", "Upstream timestamp is not valid ISO-8601.") from exc
+
+
+def _is_allowed_open_meteo_endpoint(endpoint_url: str, *, expected_path: str) -> bool:
+    """Allow only documented HTTPS Open-Meteo air-quality product hosts/paths."""
+    try:
+        parsed = urlsplit(endpoint_url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname in _OPEN_METEO_HOSTS
+            and parsed.port is None
+            and parsed.path.rstrip("/") == expected_path
+            and not parsed.username
+            and not parsed.password
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        return False
+
+
+def _has_micrograms_per_cubic_meter(unit: str | None) -> bool:
+    if not isinstance(unit, str):
+        return False
+    normalized = unit.strip().lower().replace("µ", "u").replace("μ", "u").replace("³", "3")
+    normalized = normalized.replace(" ", "")
+    return normalized in {"ug/m3", "ug/m^3"}
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
@@ -132,10 +161,15 @@ class OpenMeteoCamsAdapter:
         self._timeout = timeout_seconds
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay_seconds
-        self._endpoint_url = endpoint_url
+        self._endpoint_url = (endpoint_url or "").strip()
 
     async def fetch_dataset(self, latitude: float, longitude: float, *, request_id: str | None = None) -> ParsedCamsDataset:
         """Fetch and strictly validate hourly CAMS Global forecast points from Open-Meteo."""
+        if not _is_allowed_open_meteo_endpoint(self._endpoint_url, expected_path="/v1/air-quality"):
+            raise UpstreamAdapterError(
+                "OPEN_METEO_ENDPOINT_INVALID",
+                "Open-Meteo air-quality endpoint must use an official HTTPS host and the documented path.",
+            )
         params = {
             "latitude": f"{latitude:.4f}",
             "longitude": f"{longitude:.4f}",
@@ -170,6 +204,11 @@ class OpenMeteoCamsAdapter:
                         "UPSTREAM_HTTP_ERROR",
                         f"Upstream returned status {response.status_code}.",
                     )
+                content_length = response.headers.get("Content-Length")
+                if content_length and content_length.isdigit() and int(content_length) > _MAX_RESPONSE_BYTES:
+                    raise UpstreamAdapterError("SOURCE_PAYLOAD_REJECTED", "Upstream air-quality response exceeded the size limit.")
+                if len(response.content) > _MAX_RESPONSE_BYTES:
+                    raise UpstreamAdapterError("SOURCE_PAYLOAD_REJECTED", "Upstream air-quality response exceeded the size limit.")
                 try:
                     payload = response.json()
                 except ValueError as exc:
@@ -272,7 +311,9 @@ class OpenMeteoCamsAdapter:
                 unit_raw = hourly_units.get(api_key)
                 unit = str(unit_raw) if isinstance(unit_raw, str) and unit_raw.strip() else None
 
-                if not isinstance(series, list) or idx >= len(series):
+                if not _has_micrograms_per_cubic_meter(unit):
+                    val, note, suspect = None, "Upstream pollutant unit missing or unsupported; value omitted.", True
+                elif not isinstance(series, list) or idx >= len(series):
                     val, note, suspect = None, "Pollutant series missing or shorter than hourly.time.", False
                 else:
                     val, note, suspect = _parse_pollutant_number(series[idx], schema_name)
