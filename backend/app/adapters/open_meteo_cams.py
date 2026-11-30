@@ -89,6 +89,9 @@ def _parse_utc_timestamp(raw_ts: Any) -> datetime:
         dt = datetime.fromisoformat(text)
     except ValueError as exc:
         raise UpstreamAdapterError("SOURCE_PAYLOAD_REJECTED", "Upstream timestamp is not valid ISO-8601.") from exc
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _is_allowed_open_meteo_endpoint(endpoint_url: str, *, expected_path: str) -> bool:

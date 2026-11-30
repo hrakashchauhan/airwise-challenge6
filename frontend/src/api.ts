@@ -83,6 +83,10 @@ function friendlyMessageForStatus(status: number, serverMessage?: string): strin
   if (status === 404) return serverMessage || 'The requested item was not found.';
   if (status === 422) return serverMessage || 'Some submitted values were invalid.';
   if (status === 429) return 'Rate limit reached. Please wait briefly before trying again.';
+  // Preserve the backend's explicit, sanitized source/configuration reason.
+  // A 503 from a healthy API can mean a provider is disabled or has no
+  // coverage; calling every case a cold start hides the actionable state.
+  if (status === 503 && serverMessage) return serverMessage;
   if (status >= 502 && status <= 504) return 'AIRWISE service is waking up or temporarily unavailable.';
   return serverMessage || `AIRWISE service returned ${status}`;
 }
