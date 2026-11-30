@@ -105,7 +105,6 @@ class StructuredJsonFormatter(logging.Formatter):
             event_name = "request_failed" if record.levelno >= logging.ERROR else "request_completed"
 
         payload: dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "level": record.levelname,
             "service": self.service,
             "environment": self.environment,
@@ -123,7 +122,11 @@ class StructuredJsonFormatter(logging.Formatter):
             "source_status": getattr(record, "source_status", None),
             "upstream_request_id": getattr(record, "upstream_request_id", None),
         }
-        return json.dumps(sanitize_log_fields({k: v for k, v in payload.items() if v is not None}))
+        timestamp = datetime.fromtimestamp(record.created, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return json.dumps({
+            "timestamp": timestamp,
+            **sanitize_log_fields({k: v for k, v in payload.items() if v is not None}),
+        })
 
 
 def configure_logging(*, level: str = "INFO", environment: str = "development", release: str = "1.0.0") -> logging.Logger:

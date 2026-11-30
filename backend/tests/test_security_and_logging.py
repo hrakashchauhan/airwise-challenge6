@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -104,7 +105,7 @@ def test_structured_logs_and_errors_redact_canary_secrets_and_pii() -> None:
     assert log_output.strip()
     for line in log_output.strip().splitlines():
         parsed = json.loads(line)
-        assert "timestamp" in parsed
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", parsed["timestamp"])
         assert "request_id" in parsed
 
     for canary in (canary_secret, canary_jwt, canary_email, "28.613942", "77.209018", "999.12345"):
