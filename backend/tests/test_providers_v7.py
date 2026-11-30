@@ -642,6 +642,8 @@ async def test_nasa_firms_rejects_unsupported_source_and_200_error_text() -> Non
     assert new_delhi[0].short_name == "Delhi"
     assert new_delhi[0].provider == "local_index"
     assert (new_delhi[0].latitude, new_delhi[0].longitude) == (28.6139, 77.209)
+    assert offline_geocoder.health().status == "unavailable"
+    assert offline_geocoder.health().outcome == "provider_error"
 
     # Geocoder short query validation + 1 req/s Nominatim rate limit
     geocoder = PlacesGeocoderAdapter(

@@ -14,6 +14,8 @@ from app.adapters.base import (
     AdapterHealth,
     BoundedTTLCache,
     GlobalRateBudget,
+    ProviderOutcome,
+    classify_provider_failure,
     haversine_km,
 )
 from app.adapters.open_meteo_cams import UpstreamAdapterError
@@ -66,7 +68,18 @@ class PlacesGeocoderAdapter:
             stale_ttl_seconds=259200,
         )
         self._last_success_at: datetime | None = None
+        self._outcome: ProviderOutcome = "pending"
         self._last_note: str = f"Geocoder provider configured as '{provider}' (OSM/ODbL attribution preserved)."
+
+    def _record_failure(
+        self,
+        code: str,
+        *,
+        status_code: int | None = None,
+        is_timeout: bool = False,
+    ) -> None:
+        self._outcome = classify_provider_failure(code, status_code=status_code, is_timeout=is_timeout)
+        self._last_note = f"Nominatim request failed ({code}); coarse local city fallback may be used."
 
     def health(self) -> AdapterHealth:
         if self._provider == "local_index":
@@ -75,12 +88,20 @@ class PlacesGeocoderAdapter:
                 status="available",
                 last_success_at=self._last_success_at,
                 note="Local preset geocoder active (offline mode).",
+                outcome="data",
             )
         return AdapterHealth(
             provider=self.provider_name,
-            status="available" if self._last_success_at else "loading",
+            status=(
+                "unavailable"
+                if self._outcome not in {"pending", "data", "empty"}
+                else "available"
+                if self._outcome in {"data", "empty"}
+                else "loading"
+            ),
             last_success_at=self._last_success_at,
             note=self._last_note,
+            outcome=self._outcome,
         )
 
     @staticmethod
@@ -136,7 +157,8 @@ class PlacesGeocoderAdapter:
 
         try:
             await self._budget.acquire_or_raise(self.provider_name)
-        except APIError:
+        except APIError as exc:
+            self._record_failure("UPSTREAM_RATE_LIMITED", status_code=429)
             if local_matches:
                 await self._cache.set(cache_key, local_matches)
                 return local_matches
@@ -153,11 +175,16 @@ class PlacesGeocoderAdapter:
                     params=search_params,
                 )
             if response.status_code == 429 or response.status_code >= 500:
+                self._record_failure(
+                    "UPSTREAM_RATE_LIMITED" if response.status_code == 429 else "UPSTREAM_HTTP_ERROR",
+                    status_code=response.status_code,
+                )
                 if local_matches:
                     await self._cache.set(cache_key, local_matches)
                     return local_matches
                 raise UpstreamAdapterError("UPSTREAM_HTTP_ERROR", f"Nominatim returned HTTP {response.status_code}.")
             if response.status_code >= 400:
+                self._record_failure("UPSTREAM_BAD_RESPONSE", status_code=response.status_code)
                 raise UpstreamAdapterError("UPSTREAM_BAD_RESPONSE", f"Nominatim rejected query HTTP {response.status_code}.")
 
             rows = response.json()
@@ -173,20 +200,26 @@ class PlacesGeocoderAdapter:
                 results = local_matches
             await self._cache.set(cache_key, results)
             self._last_success_at = datetime.now(timezone.utc)
+            self._outcome = "data" if results else "empty"
             self._last_note = f"Nominatim returned {len(results)} place matches."
             emit_event(logger, logging.INFO, "source_fetch_succeeded", dependency=self.provider_name, status_code=200)
             return results
-        except UpstreamAdapterError:
+        except UpstreamAdapterError as exc:
+            if self._outcome == "pending":
+                self._record_failure(exc.code)
             if local_matches:
                 await self._cache.set(cache_key, local_matches)
                 return local_matches
             raise
         except httpx.HTTPError as exc:
+            code = "UPSTREAM_TIMEOUT" if isinstance(exc, httpx.TimeoutException) else "UPSTREAM_NETWORK_ERROR"
+            self._record_failure(code, is_timeout=isinstance(exc, httpx.TimeoutException))
             if local_matches:
                 await self._cache.set(cache_key, local_matches)
                 return local_matches
-            raise UpstreamAdapterError("UPSTREAM_ERROR", "Nominatim geocoding request failed.") from exc
+            raise UpstreamAdapterError(code, "Nominatim geocoding request failed.") from exc
         except ValueError as exc:
+            self._record_failure("UPSTREAM_INVALID_JSON")
             if local_matches:
                 await self._cache.set(cache_key, local_matches)
                 return local_matches
@@ -221,6 +254,7 @@ class PlacesGeocoderAdapter:
         try:
             await self._budget.acquire_or_raise(self.provider_name)
         except APIError:
+            self._record_failure("UPSTREAM_RATE_LIMITED", status_code=429)
             await self._cache.set(cache_key, [local])
             return local
         client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(self._timeout_seconds)}
@@ -241,14 +275,28 @@ class PlacesGeocoderAdapter:
                     },
                 )
             if response.status_code >= 400:
+                self._record_failure(
+                    "UPSTREAM_RATE_LIMITED" if response.status_code == 429 else "UPSTREAM_HTTP_ERROR",
+                    status_code=response.status_code,
+                )
                 await self._cache.set(cache_key, [local])
                 return local
             row = response.json()
             parsed = self._parse_nominatim_row(row) or local
             await self._cache.set(cache_key, [parsed])
             self._last_success_at = datetime.now(timezone.utc)
+            self._outcome = "data" if parsed.provider == "nominatim" else "empty"
+            self._last_note = "Nominatim reverse geocoding succeeded." if parsed.provider == "nominatim" else "Nominatim returned no place; coarse local fallback used."
             return parsed
-        except (httpx.HTTPError, ValueError, TypeError):
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            code = (
+                "UPSTREAM_TIMEOUT"
+                if isinstance(exc, httpx.TimeoutException)
+                else "UPSTREAM_INVALID_JSON"
+                if isinstance(exc, ValueError)
+                else "UPSTREAM_NETWORK_ERROR"
+            )
+            self._record_failure(code, is_timeout=isinstance(exc, httpx.TimeoutException))
             await self._cache.set(cache_key, [local])
             return local
 
