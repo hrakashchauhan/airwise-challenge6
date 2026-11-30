@@ -15,7 +15,9 @@ These are observed checks, not simulated criterion scores.
 ## Live deployment observations
 
 - Deployed API health: HTTP 200, `liveness=healthy`, `readiness=ready`.
-- Deployed Delhi summary: HTTP 200, `record_type=forecast`, provider `open_meteo_cams`, 45 km grid.
+- Pre-deploy Delhi summary probe: HTTP 200, `record_type=forecast`, provider `open_meteo_cams`, 45 km grid.
+- Post-push warm Delhi summary probe: HTTP 200, `record_type=observation`, provider `openaq_v3`; the CAMS process was still `loading`/readiness `degraded` at that instant. This is retained as cold-process evidence, not as a claim that CAMS was unavailable overall.
+- GitHub `AIRWISE CI` for commit `6b0dca6`: success.
 - Deployed source status: CAMS available; CPCB/OpenAQ/FIRMS/Nominatim process states remain loading or unverified until a successful live request; weather remains loading; IMD and OpenAI disabled.
 - Deployed frontend root: HTTP 200.
 - Live Supabase public auth settings: email enabled, Google disabled.
