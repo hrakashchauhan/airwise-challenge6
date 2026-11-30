@@ -515,9 +515,10 @@ class AirService:
         latitude: float,
         longitude: float,
         *,
-        forecast_error: APIError,
+        forecast_error: APIError | None = None,
+        forecast_summary: AirSummary | None = None,
     ) -> AirSummary | None:
-        """Build a truthful nearest-station summary when the model is unavailable."""
+        """Build a truthful station summary, preferring fresh data over model context."""
         stations, _sources_used, limitations = await self._nearby_ground_stations(
             latitude,
             longitude,
@@ -526,13 +527,55 @@ class AirService:
         if not stations:
             return None
 
-        station = stations[0]
+        if forecast_summary is not None:
+            station = next(
+                (
+                    candidate
+                    for candidate in stations
+                    if candidate.freshness == "fresh"
+                    and candidate.observed_at is not None
+                    and all(
+                        pollutant.quality_note != "suspect"
+                        for pollutant in candidate.pollutants
+                        if pollutant.value is not None
+                    )
+                ),
+                None,
+            )
+            if station is None:
+                return None
+        else:
+            station = stations[0]
+
         distance_km = haversine_km(latitude, longitude, station.latitude, station.longitude)
         quality_status = "stale" if station.freshness in {"delayed", "stale"} else "valid"
         if station.observed_at is None or station.freshness == "unknown":
             quality_status = "partial"
         if any(p.quality_note == "suspect" for p in station.pollutants):
             quality_status = "suspect"
+
+        source_limitations: list[str] = []
+        if forecast_error is not None:
+            source_limitations.append(f"Modelled forecast unavailable: {forecast_error.message}")
+        if forecast_summary is not None:
+            forecast_pollutants = {p.pollutant: p for p in forecast_summary.pollutants}
+            for observed in station.pollutants:
+                forecast = forecast_pollutants.get(observed.pollutant)
+                if observed.value is None or forecast is None or forecast.value is None or observed.value == forecast.value:
+                    continue
+                observed_period = observed.averaging_period or "unspecified averaging period"
+                forecast_period = forecast.averaging_period or "unspecified averaging period"
+                observed_unit = observed.unit or "unit unspecified"
+                forecast_unit = forecast.unit or "unit unspecified"
+                source_limitations.append(
+                    f"Source conflict for {observed.pollutant.upper()}: fresh station observation reports "
+                    f"{observed.value:g} {observed_unit} ({observed_period}; observed "
+                    f"{station.observed_at.isoformat()}), while {forecast_summary.source.model_name or forecast_summary.source.source_name} "
+                    f"model forecast reports {forecast.value:g} {forecast_unit} ({forecast_period}; valid "
+                    f"{forecast.valid_time.isoformat() if forecast.valid_time else 'time unspecified'}). "
+                    "These different data types and averaging periods are not directly comparable; current-conditions "
+                    "guidance prioritizes the station observation, and the forecast must not be used to declare conditions safe."
+                )
 
         return AirSummary(
             location=LocationInfo(
@@ -553,7 +596,7 @@ class AirService:
             pollutants=station.pollutants,
             quality_status=quality_status,
             limitations=[
-                f"Modelled forecast unavailable: {forecast_error.message}",
+                *source_limitations,
                 f"Nearest verified station is {round(distance_km, 1)} km from the requested coordinates; readings are station-specific.",
                 *(
                     ["The station did not report an observation timestamp; freshness cannot be verified."]
@@ -578,15 +621,15 @@ class AirService:
         *,
         request_id: str | None = None,
     ) -> AirSummary:
-        """Return CAMS context or a clearly labelled nearest real ground observation.
+        """Prefer a fresh station snapshot for current conditions; otherwise use CAMS.
 
-        A production source failure never becomes a fixture.  If CAMS cannot
-        serve the requested point, a verified CPCB/OpenAQ concentration may be
-        useful for the daily screen, but it retains observation provenance and
-        station-specific limitations.
+        When both are available, the station remains the primary current
+        observation and the model stays separately identified in limitations.
+        A production source failure never becomes a fixture; station distance,
+        freshness, quality, and averaging-period limits remain explicit.
         """
         try:
-            return await self._get_cams_summary(latitude, longitude, request_id=request_id)
+            forecast_summary = await self._get_cams_summary(latitude, longitude, request_id=request_id)
         except APIError as forecast_error:
             ground_summary = await self._ground_observation_summary(
                 latitude,
@@ -596,6 +639,19 @@ class AirService:
             if ground_summary is not None:
                 return ground_summary
             raise
+
+        if forecast_summary.record_type == "demo":
+            return forecast_summary
+
+        if self._openaq_adapter.is_configured() or self._cpcb_adapter.is_configured():
+            ground_summary = await self._ground_observation_summary(
+                latitude,
+                longitude,
+                forecast_summary=forecast_summary,
+            )
+            if ground_summary is not None:
+                return ground_summary
+        return forecast_summary
 
     async def get_air_forecast(
         self,
