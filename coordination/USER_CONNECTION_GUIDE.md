@@ -6,7 +6,7 @@ Follow these steps **in order**. Never paste secrets, passwords, or API keys int
 
 Use the services already linked to this repository: [`airwise-api`](https://airwise-api-ixcr.onrender.com/api/v1/health) and [`airwise-web`](https://airwise-web.onrender.com). In the [Render Dashboard](https://dashboard.render.com/), open each service's **Environment** page. An existing Blueprint sync ignores variables marked `sync: false`, so it cannot recover a missing value by itself.
 
-### Latest production check — 2026-11-30
+### Latest production check — 2026-12-01
 
 - The production Supabase Auth settings endpoint returned `external.email=true` and `external.google=false`. The Google button calls Supabase OAuth, but Supabase rejects it with `Unsupported provider: provider is not enabled`. This is a provider configuration issue, not a Render API outage. Google OAuth Client ID/Secret are not in the repository or frontend environment; complete the Google provider steps below in the existing Supabase and Google Cloud projects.
 - The API health endpoint returns `200`, `status=ok`, and `readiness=ready`. The health response says Supabase and JWT verification are configured, but their connectivity is verified only on protected requests; this check was made in guest mode.
@@ -17,6 +17,7 @@ Use the services already linked to this repository: [`airwise-api`](https://airw
 - Nominatim is configured with the live AIRWISE user-agent in Render, and live Kochi search and reverse-geocode requests both succeeded. Local development now uses the same valid default user-agent.
 - After exercising the live paths, source status showed 5 of 8 available (OpenAQ, CAMS, Open-Meteo weather, NASA FIRMS, Nominatim), CPCB unavailable (`network_error`), and IMD/OpenAI disabled for missing credentials.
 - The IMD adapter is implemented and staged, including automatic JWT refresh and explicit Open-Meteo fallback. Its API key/account credentials are not configured in Render, and an IP-allowlisted egress address may be required. OpenAI explanations stay disabled until a replacement API key is configured; deterministic evidence-based explanations continue to work.
+- Commit `e155548` is deployed. GitHub Actions run `46488624414` passed backend, frontend, and secret-scan jobs. Post-deployment requests verified the air summary, weather context, FIRMS, and Nominatim search/reverse routes. Health reached `ready` after a successful summary; readiness/source status can show `loading` or `degraded` in a cold process before its first successful provider request.
 - The source-health panel reflects successful retrievals, not whether a key merely exists. Recheck it after using Explore and a place search.
 
 | Service | Environment variables | Value source |

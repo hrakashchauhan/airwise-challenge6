@@ -64,14 +64,14 @@ flowchart LR
 
 ## Six-criterion evidence matrix
 
-Observed **30 November 2026** on Windows 11 / Python 3.12 / Node 24.19.0, commit `720f9d0`. Backend tests, prior frontend checks and GitHub Actions run `46479838298` passed. These are engineering checks, not a scored evaluation.
+Observed **1 December 2026** on Windows 11 / Python 3.12 / Node 24.19.0, commit `e155548`. Backend tests **93 passed**, frontend tests **54 passed**, typecheck and production build passed; GitHub Actions run [`46488624414`](https://github.com/hrakashchauhan/airwise-challenge6/actions/runs/46488624414) passed backend, frontend and secret-scan jobs. These are engineering checks, not a scored evaluation.
 
 | Criterion | Implementation evidence | Verification and observed result |
 |---|---|---|
 | Code Quality | [Typed API schemas](backend/app/schemas/api.py), [provider boundaries](backend/app/adapters/), [decision engine](backend/app/services/recommendation_engine.py) | Backend tests **93 passed**; frontend tests **54 passed**; TypeScript check and production build passed on the code commit. |
 | Security | [JWT validation](backend/app/security/auth.py), [user-scoped store](backend/app/services/supabase_store.py), migrations in `supabase/migrations/` | Auth/ownership tests pass and Google button defaults off. **Live two-account RLS, migration-history and provider configuration checks remain blocked/unverified.** |
 | Efficiency | [Bounded caches/timeouts](backend/app/adapters/base.py), [provider fanout](backend/app/services/air_service.py) | Full backend suite includes timeout/cache/concurrency regressions; frontend build passes. No production latency or load benchmark is claimed. |
-| Testing | `backend/tests/`, [frontend journeys](frontend/src/ui/App.test.tsx), [auth tests](frontend/src/ui/AccountAuth.test.tsx) | `pytest backend/tests -c backend/pyproject.toml -q`: **93 passed**; `npm test`: **54 passed**; `npm run typecheck`, `npm run build` and GitHub Actions run `46479838298` on the prior code commit: passed. |
+| Testing | `backend/tests/`, [frontend journeys](frontend/src/ui/App.test.tsx), [auth tests](frontend/src/ui/AccountAuth.test.tsx) | `pytest backend/tests -c backend/pyproject.toml -q`: **93 passed**; `npm test`: **54 passed**; `npm run typecheck`, `npm run build` and GitHub Actions run `46488624414`: passed. |
 | Accessibility | [app navigation](frontend/src/app/AppShell.tsx), [trends chart/table](frontend/src/components/TimeSeriesChart.tsx), [journey tests](frontend/src/ui/App.test.tsx) | Keyboard navigation, status announcements and table alternatives have component coverage. **No formal WCAG conformance or full viewport audit is claimed.** |
 | Problem Statement Alignment | [source precedence](backend/app/services/air_service.py), [persona/budget rules](backend/app/services/recommendation_engine.py), [Daily Plan](frontend/src/pages/PlanPage.tsx) | Conflict, missing-data, persona and budget regressions pass; latest live Delhi probe verified five providers available, CPCB unavailable, and IMD/OpenAI disabled. |
 
@@ -98,7 +98,7 @@ The [OpenAPI contract](contracts/openapi.yaml) is the source of truth for reques
 
 ### Provider state observed
 
-Provider state is process-local and can change after a cold start, a rate limit or a subsequent request. These are observed API probes on **30 November 2026**, not availability guarantees. “Available” means a request succeeded during the probe; “loading” means no verified request yet; an empty valid response is not a failure.
+Provider state is process-local and can change after a cold start, a rate limit or a subsequent request. These are observed API probes on **1 December 2026**, not availability guarantees. “Available” means a request succeeded during the probe; “loading” means no verified request yet; an empty valid response is not a failure.
 
 | Provider / data class | Observed state and limit | Relevant backend environment names |
 |---|---|---|
@@ -111,7 +111,7 @@ Provider state is process-local and can change after a cold start, a rate limit 
 | IMD weather — current station weather context | Adapter is implemented and staged; it remains **disabled until registered IMD credentials are supplied**. It refreshes the documented short-lived JWT, chooses a nearby reporting station, and explicitly falls back to Open-Meteo when unavailable. The IMD API key is IP-bound; Render may require dedicated outbound IP configuration. | `AIRWISE_ENABLE_IMD_WEATHER`, `IMD_API_KEY`, `IMD_API_EMAIL`, `IMD_API_PASSWORD` |
 | OpenAI Responses — optional grounded explanation only | **Disabled: deployment key is missing**; Render is configured for `gpt-5.4-mini`. Deterministic explanations remain available until a rotated key is added privately and a request succeeds. | `OPENAI_CHAT_ENABLED`, `OPENAI_API_KEY`, `OPENAI_MODEL` |
 
-The latest bounded live requests to health, air summary, current station readings, weather, fire context, reverse geocoding and source status all succeeded. The observed source counts were **5 available, 1 unavailable and 2 disabled**: OpenAQ, CAMS, Open-Meteo weather, NASA FIRMS (valid empty response) and Nominatim available; CPCB reported `network_error`; IMD and OpenAI lacked deployment credentials. The IMD adapter is now implemented and its Render flag is staged on, but no IMD live request can succeed until its registered credentials and IP allowlist are configured. API liveness and readiness were `healthy` and `ready` because the primary CAMS summary path succeeded; this does not mean every optional provider works. Check [`GET /api/v1/source-status`](https://airwise-api-ixcr.onrender.com/api/v1/source-status) for current sanitized process state. These states can reset or change after a cold start. Never treat a configured key as proof that a provider authenticated or returned usable data.
+Post-deployment probes verified successful health, air-summary, weather-context, FIRMS, Nominatim search/reverse and source-status requests. Across the bounded checks, **five providers returned verified responses** (OpenAQ, CAMS, Open-Meteo weather, NASA FIRMS—valid empty—and Nominatim); CPCB reported `network_error`; IMD and OpenAI remain disabled because credentials are missing. The IMD adapter is deployed with its Render flag on, but an IMD live request requires registered credentials and an allowed egress IP. Health returned `ready` after a successful CAMS-backed air summary; health and source status are process-local, so a cold process can temporarily report `degraded`/`loading` before its first successful provider request. Check [`GET /api/v1/source-status`](https://airwise-api-ixcr.onrender.com/api/v1/source-status) for the current sanitized process state. Never treat a configured key as proof that a provider authenticated or returned usable data.
 
 ### Source and provider references
 
