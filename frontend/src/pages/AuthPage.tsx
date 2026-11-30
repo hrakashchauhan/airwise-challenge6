@@ -84,6 +84,7 @@ export function AuthPage() {
   ]);
 
   const clerkConfigured = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
+  const googleOAuthEnabled = import.meta.env.VITE_SUPABASE_GOOGLE_ENABLED === 'true';
 
   if (!clerkConfigured && !supabaseConfigured) {
     return (
@@ -399,17 +400,20 @@ export function AuthPage() {
               </p>
             </div>
 
-            <button
-              type="button"
-              className="btn btn--secondary"
-              disabled={oauthStarting || submitting}
-              onClick={() => void handleGoogleSignIn()}
-            >
-              <Icon name="user" size={16} />
-              <span>{oauthStarting ? 'Redirecting to Google…' : 'Continue with Google'}</span>
-            </button>
-
-            <div className="auth-divider">or with email</div>
+            {googleOAuthEnabled && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  disabled={oauthStarting || submitting}
+                  onClick={() => void handleGoogleSignIn()}
+                >
+                  <Icon name="user" size={16} />
+                  <span>{oauthStarting ? 'Redirecting to Google…' : 'Continue with Google'}</span>
+                </button>
+                <div className="auth-divider">or with email</div>
+              </>
+            )}
 
             <form onSubmit={(e) => void handleLoginSubmit(e)} style={{ display: 'grid', gap: 'var(--space-4)' }} noValidate>
               <div className="field">
@@ -457,17 +461,20 @@ export function AuthPage() {
               </p>
             </div>
 
-            <button
-              type="button"
-              className="btn btn--secondary"
-              disabled={oauthStarting || submitting}
-              onClick={() => void handleGoogleSignIn()}
-            >
-              <Icon name="user" size={16} />
-              <span>{oauthStarting ? 'Redirecting to Google…' : 'Continue with Google'}</span>
-            </button>
-
-            <div className="auth-divider">or register with email</div>
+            {googleOAuthEnabled && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  disabled={oauthStarting || submitting}
+                  onClick={() => void handleGoogleSignIn()}
+                >
+                  <Icon name="user" size={16} />
+                  <span>{oauthStarting ? 'Redirecting to Google…' : 'Continue with Google'}</span>
+                </button>
+                <div className="auth-divider">or register with email</div>
+              </>
+            )}
 
             <form onSubmit={(e) => void handleSignupSubmit(e)} style={{ display: 'grid', gap: 'var(--space-4)' }} noValidate>
               <div className="field">

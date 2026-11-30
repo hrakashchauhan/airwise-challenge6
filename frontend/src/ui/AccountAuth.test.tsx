@@ -108,6 +108,7 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     fetchedUrls = [];
     vi.stubEnv('VITE_DATA_MODE', 'demo');
     vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+    vi.stubEnv('VITE_SUPABASE_GOOGLE_ENABLED', 'true');
 
     authMocks.getSession.mockResolvedValue({ data: { session: null } });
     authMocks.signUp.mockResolvedValue({ data: { user: { id: 'u1' }, session: null }, error: null });
@@ -299,6 +300,19 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     await userEvent.click(screen.getByRole('tab', { name: 'Create account' }));
     expect(screen.getByLabelText('Password')).toHaveValue('');
     expect(screen.getByLabelText('Confirm password')).toHaveValue('');
+  });
+
+  it('hides Google OAuth while the deployment provider is not explicitly enabled', async () => {
+    vi.stubEnv('VITE_SUPABASE_GOOGLE_ENABLED', 'false');
+    window.history.replaceState(null, '', '/auth/login');
+    render(<App />);
+
+    expect(await screen.findByLabelText('Email address')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Continue with Google/i })).not.toBeInTheDocument();
+    expect(authMocks.signInWithOAuth).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Create account' }));
+    expect(screen.queryByRole('button', { name: /Continue with Google/i })).not.toBeInTheDocument();
   });
 
   it('handles expired callback links and reset-password update cleanly (AUTH-05, AUTH-06)', async () => {

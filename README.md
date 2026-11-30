@@ -1,107 +1,203 @@
-# AIRWISE — India-First Urban Air Quality Decision Assistant
+# AIRWISE — Climate & Clean Energy
 
-AIRWISE is a Climate & Clean Energy (CleanTech) decision-support product for India, built solo by Akash. It helps residents act on source-attributed ambient air information while distinguishing personal exposure reduction from source and emissions reduction; it does not claim measured decarbonization or health outcomes.
+AIRWISE is an India-first CleanTech decision assistant that turns source-attributed ambient air information into practical, routine- and budget-aware daily choices. It supports climate adaptation and feasible source-reduction behaviors without claiming that the app measured personal exposure, health outcomes, emissions reductions, or decarbonization.
 
-AIRWISE helps residents, students/commuters, outdoor workers, caregivers, household cooks, and older adults translate source-attributed ambient air-quality context into practical daily actions. It keeps station observations, model forecasts, stale cache responses, and unavailable states distinct. Judge route: open the guest preview, select an Indian city or allow coarse browser location, inspect Today, open Daily Plan for context and budget, and use Explore or Trends for accessible evidence and limitations.
+**Team:** AIRWISE · **Participant:** Akash · **Team size:** solo · **Vertical:** Climate & Clean Energy (CleanTech).
 
-## About
+| Try / inspect | Link |
+|---|---|
+| Deployed guest app | [airwise-web.onrender.com](https://airwise-web.onrender.com) |
+| Deployed API | [API v1](https://airwise-api-ixcr.onrender.com/api/v1) · [Health](https://airwise-api-ixcr.onrender.com/api/v1/health) · [OpenAPI docs](https://airwise-api-ixcr.onrender.com/docs) |
+| Demo video | [AIRWISE prototype walkthrough](https://drive.google.com/file/d/1fnIb0UZzoNXAwLUn-fJLViGr600Nk9FI/view?usp=sharing) |
+| Source repository | [github.com/hrakashchauhan/airwise-challenge6](https://github.com/hrakashchauhan/airwise-challenge6) |
+| Evidence ledger | [docs/EVALUATION_EVIDENCE.md](docs/EVALUATION_EVIDENCE.md) |
 
-AIRWISE is an India-first environmental intelligence product for understanding local air quality. It brings verified nearby monitor readings, clearly separated CAMS forecasts and weather context, satellite fire detections, location search, and practical daily guidance into a map-centred experience. Every reading carries its source and time; limited coverage, stale measurements, and unavailable providers are shown explicitly rather than filled with invented values.
+**Judge route (guest-first):** open Today without signing in, use the preset Delhi city (or choose another covered Indian city), inspect the station/model source and time, then open Daily Plan and choose a persona, routine and budget. Explore shows station locations and readings separately; Trends has an accessible table alternative. If providers are cold, unavailable or have no coverage, AIRWISE shows an explicit status and general preparedness instead of fabricated readings.
 
-- **Try the guest preview:** [airwise-web.onrender.com](https://airwise-web.onrender.com)
-- **API base URL:** [airwise-api-ixcr.onrender.com/api/v1](https://airwise-api-ixcr.onrender.com/api/v1)
-- **API health:** [airwise-api-ixcr.onrender.com/api/v1/health](https://airwise-api-ixcr.onrender.com/api/v1/health)
-- **Source repository:** [github.com/hrakashchauhan/airwise-challenge6](https://github.com/hrakashchauhan/airwise-challenge6)
+**Engineering target:** all six published criteria are tracked below. This is an evidence ledger, not an evaluator score or a guarantee of qualification; live security and provider blockers remain explicit.
 
-The guest preview can be explored without an account. Select an Indian location to inspect the latest source-attributed monitor readings and CAMS forecast, open Explore to filter real station markers, or submit a place name for geocoding. Provider availability is reported by the deployed service and can change with its live credentials and upstream coverage.
+## Problem and supported personas
 
-## Problem and personas
+People must decide what to do while keeping school, work, travel, cooking, mobility, time and cost constraints. A reading alone does not explain whether it is a ground-station observation or a coarse model forecast, how current it is, whether the station represents the user's location, or how indoor smoke changes the decision.
 
-Residents, commuters/students, outdoor workers, caregivers, household cooks and older adults have fixed schedules, limited budgets and incomplete local evidence. A concentration reading alone does not say whether it is a station observation, a coarse regional model, stale, indoor smoke or a source satellite detection.
+The six API/UI personas are `resident`, `student_commuter`, `outdoor_worker`, `caregiver`, `household_cook` and `older_adult`.
 
-Supported personas: `resident`, `student_commuter`, `outdoor_worker`, `caregiver`, `household_cook`, `older_adult`. The core journeys are:
+| Walkthrough | Context AIRWISE accepts | Actual plan fields returned |
+|---|---|---|
+| Caregiver | `caregiver`, school/caregiving routine, child-protection goal, household combustion/visible-smoke/ventilation constraints, and selected budget | `title`, `why`, `timing`, `effort`, `cost_band`, `priority`, `evidence_ids`, `relevant_pollutant_or_condition`, `data_source_ref`, `limitations` |
+| Outdoor worker | `outdoor_worker`, outdoor-work/commute routine, fixed-shift constraints represented by the chosen routine/time, and a strict no-cost budget | Same fields; no-cost filtering excludes paid equipment and advice does not assume the worker can stop work |
+| Commuter | `student_commuter`, commute/school routine, optional safe-commute goal, and selected budget | Same fields; recommendations do not claim a clean route or route-level exposure ranking |
 
-- **Caregiver:** school/errand routine, child protection goal and no-cost or low-cost budget; AIRWISE ranks feasible timing and indoor/combustion precautions.
-- **Outdoor worker:** fixed shift and no-cost budget; AIRWISE preserves the shift, prioritizes feasible exposure reduction and clearly separates forecast timing from measured conditions.
-- **Commuter:** flexible commute and budget; AIRWISE chooses routine-compatible timing, transit/carpooling or route-independent precautions without claiming a clean route.
+All six personas share deterministic rules and a strict budget filter. See [the persona and plan schemas](backend/app/schemas/api.py) and [recommendation engine](backend/app/services/recommendation_engine.py).
 
-## Approach and logic
+## Approach and decision logic
 
 ```mermaid
 flowchart LR
-  U[Location + routine + budget + indoor context] --> API[FastAPI contract]
-  API --> G[Ground station adapters]
-  API --> F[CAMS forecast adapter]
-  API --> W[Weather context adapter]
-  G --> O[Observation precedence]
-  F --> O
-  O --> R[Deterministic evidence-ranked actions]
-  R --> P[Why + timing + cost + effort + limitations]
-  P --> UI[React accessible result]
+  U[Manual city or optional coarse location<br/>persona, routine, budget, indoor context] --> API[React client → FastAPI /api/v1]
+  API --> ST[Ground-station adapters<br/>CPCB OGD and OpenAQ]
+  API --> CAMS[CAMS regional model forecast]
+  API --> WX[Separate weather context]
+  API --> FIRMS[Optional satellite fire context]
+  ST --> V[Validate source, time, unit, quality, coverage]
+  CAMS --> V
+  WX --> V
+  FIRMS --> V
+  V --> RULES[Deterministic, evidence-linked ranking]
+  RULES --> OUT[Actions with rationale, timing, effort, cost, priority and limits]
+  OUT --> UI[Accessible Today / Daily Plan / Explore / Trends]
+  AUTH[Supabase Auth or configured Clerk] --> DB[Supabase Postgres / RLS]
+  UI --> AUTH
 ```
 
-Fresh, relevant station observations remain separate from CAMS model forecasts. Conflicting values are disclosed rather than averaged; the lower forecast may inform relative timing but never declares conditions safe over a concerning fresh observation. Stale, partial, suspect and missing values cannot trigger unsupported certainty. The ranking is deterministic and budget-strict. Grounded AI is optional server-side explanation only; it is not the recommendation engine.
+### Evidence precedence and recommendations
 
-## Assumptions and limitations
+- `/api/v1/air/summary` prefers an eligible fresh station observation when one is available; otherwise it returns a verified CAMS forecast. `/api/v1/air/forecast` remains a separate model time series. `/api/v1/air-quality/current` returns ground observations and model/weather context in separate fields.
+- When a fresh station and model disagree, AIRWISE preserves the station and forecast as different record types, reports both values/periods and limitations, and does not use a lower model value to declare conditions safe. Incompatible averaging periods are not treated as equivalent.
+- Stale, partial, suspect, invalid, missing, unavailable and test-only demo states are not silently converted to current readings. Missing is not zero. A nearby station is not exact personal or indoor exposure.
+- Rules rank actions from supported pollutants plus the selected persona, routine, goals, time and budget. Ranking is deterministic; unknown evidence IDs are rejected. Each action includes its rationale, timing, effort, cost band, priority, evidence IDs, relevant condition, source basis and limitations.
+- AIRWISE distinguishes **personal exposure-reduction choices** from **source/emissions-reduction choices**. Feasible examples include avoiding waste burning or unnecessary idling, considering transit/carpooling when practical, and lower-smoke cooking practices. These are behavior options, not measured reductions; no numeric CO₂e, PM or health benefit is claimed.
+- Indoor-air guidance considers outdoor evidence alongside cooking/combustion, visible smoke and ventilation constraints. It does not blindly advise everyone to open or close windows.
+- Runtime AI is optional and disabled in the deployed configuration observed below. Deterministic rules—not an LLM—select actions. AI-assisted development is not product runtime AI.
 
-Nearest stations are not personal or indoor exposure monitors. CAMS is a coarse regional model, not street-level data. FIRMS detections indicate satellite thermal context, not causal local pollution. Missing data is not zero. AIRWISE does not calculate unsupported Indian AQI, individual dose/risk, precise health effects or verified emissions/health outcomes. Indore is a proposed pilot only. Provider coverage, provider terms and free-tier limits may change.
+## How it works
 
-## Architecture
-- **GitHub:** [Central source repository and CI](https://github.com/hrakashchauhan/airwise-challenge6) (`main` branch).
-- **Render (Frontend & Backend):** Single Blueprint (`render.yaml`) hosting both `airwise-api` (Python FastAPI) and `airwise-web` (React/Vite static site).
-- **Clerk + Supabase (`xvwmvolauhtfslylvfmc`):** Clerk is the primary sign-in path; Supabase PostgreSQL stores per-user history behind RLS. Apply the baseline, PostGIS/Clerk, and Clerk-persistence migrations before enabling production accounts.
-- **Environmental sources:** CAMS model forecasts, CPCB/data.gov.in, and OpenAQ are separate adapters. NASA FIRMS is contextual satellite information only. None is relabelled as another source or as official CPCB AQI.
-- **Fallback & Safety:** A bounded TTL cache may be served with a stale warning. If a CAMS forecast is unavailable but a nearby verified ground station responds, the daily summary is explicitly returned as a station `observation`, never relabelled as a forecast or area-wide/official AQI; the model time-series endpoint remains unavailable. When no verified response is usable, the API returns an unavailable error and the UI shows no environmental reading; it never substitutes demo data in development or production. Runtime AI explanations are disabled by default (`OPENAI_CHAT_ENABLED=false`) and never receive coordinates, profile data, or PII.
+## Six-criterion evidence matrix
 
-## Local Development
+Observed **30 November 2026** on Windows 11 / Python 3.12 / Node 24.19.0, local working tree based on pushed commit `16389e9`. These are engineering checks, not a scored evaluation.
 
-### Backend (PowerShell)
+| Criterion | Implementation evidence | Verification and observed result |
+|---|---|---|
+| Code Quality | [Typed API schemas](backend/app/schemas/api.py), [provider boundaries](backend/app/adapters/), [decision engine](backend/app/services/recommendation_engine.py) | Backend tests **89 passed**; frontend tests **54 passed**; TypeScript check and production build passed. |
+| Security | [JWT validation](backend/app/security/auth.py), [user-scoped store](backend/app/services/supabase_store.py), migrations in `supabase/migrations/` | Auth/ownership tests pass and Google button defaults off. **Live two-account RLS, migration-history and provider configuration checks remain blocked/unverified.** |
+| Efficiency | [Bounded caches/timeouts](backend/app/adapters/base.py), [provider fanout](backend/app/services/air_service.py) | Full backend suite includes timeout/cache/concurrency regressions; frontend build passes. No production latency or load benchmark is claimed. |
+| Testing | `backend/tests/`, [frontend journeys](frontend/src/ui/App.test.tsx), [auth tests](frontend/src/ui/AccountAuth.test.tsx) | `pytest backend/tests -c backend/pyproject.toml -q`: **89 passed**; `npm test`: **54 passed**; `npm run typecheck` and `npm run build`: passed. |
+| Accessibility | [app navigation](frontend/src/app/AppShell.tsx), [trends chart/table](frontend/src/components/TimeSeriesChart.tsx), [journey tests](frontend/src/ui/App.test.tsx) | Keyboard navigation, status announcements and table alternatives have component coverage. **No formal WCAG conformance or full viewport audit is claimed.** |
+| Problem Statement Alignment | [source precedence](backend/app/services/air_service.py), [persona/budget rules](backend/app/services/recommendation_engine.py), [Daily Plan](frontend/src/pages/PlanPage.tsx) | Conflict, missing-data, persona and budget regressions pass; live Delhi probes verified five providers operational, CPCB degraded and IMD/OpenAI disabled. |
 
-Copy the template first and populate only credentials you are authorized to use. `DATA_GOV_IN_API_KEY`, `OPENAQ_API_KEY`, and `NASA_FIRMS_MAP_KEY` stay server-side; never put them in `VITE_*` variables.
+More detail, proof levels, limitations and the exact live snapshot are in [docs/EVALUATION_EVIDENCE.md](docs/EVALUATION_EVIDENCE.md). The score target is not represented as a result.
 
-```bash
-Copy-Item .env.example .env
-py -3.12 -m venv backend/.venv
-.\backend\.venv\Scripts\python -m pip install -r backend/requirements.txt
-.\backend\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
-.\backend\.venv\Scripts\python -m pytest backend/tests -c backend/pyproject.toml -q
-```
+### Main routes
 
-The backend resolves the repository-level `.env` consistently whether it is started from the repository root or from `backend/`.
+| User task | Route |
+|---|---|
+| Today / source-attributed summary | `/` |
+| Explore stations, map and submitted place search | `/explore` |
+| Persona, routine, budget and indoor decision helper | `/plan` |
+| Forecast history and accessible table | `/trends` |
+| Browser/device places | `/saved` |
+| Curated learning evidence | `/learning` |
+| Settings and account state | `/settings` |
+| API health and sanitized source status | `/api/v1/health`, `/api/v1/source-status` |
+| Summary, forecast, current multi-source view, plan | `/api/v1/air/summary`, `/api/v1/air/forecast`, `/api/v1/air-quality/current`, `POST /api/v1/plan` |
+| Optional grounded explanation | `POST /api/v1/assistant/message`, `POST /api/v1/assistant/explain` |
+| Map, station, places and context endpoints | `/api/v1/map/*`, `/api/v1/stations/*`, `/api/v1/places/*`, `/api/v1/context/*`, `/api/v1/coverage` |
+| Authenticated profile/history endpoints | `/api/v1/me/*` (verified token required) |
 
-### Frontend
-```bash
-cd frontend
-npm install
+The [OpenAPI contract](contracts/openapi.yaml) is the source of truth for request and response schemas. The app is a React + TypeScript + Vite frontend, a FastAPI backend, separate provider adapters and deterministic rules. Optional account data is stored through Supabase PostgREST with the caller's verified JWT and RLS; guest checks and places can remain on the device. Provider credentials stay on the backend. The frontend `VITE_*` values are public build-time configuration, never a place for server secrets.
+
+### Provider state observed
+
+Provider state is process-local and can change after a cold start, a rate limit or a subsequent request. These are observed API probes on **30 November 2026**, not availability guarantees. “Available” means a request succeeded during the probe; “loading” means no verified request yet; an empty valid response is not a failure.
+
+| Provider / data class | Observed state and limit | Relevant backend environment names |
+|---|---|---|
+| OpenAQ v3 — station metadata and sensor measurements | **Available** in the warm Delhi probe; current summary returned a timestamped station observation. Coverage and station representativeness vary. Not official CPCB AQI. | `AIRWISE_ENABLE_OPENAQ`, `OPENAQ_API_KEY` |
+| CPCB OGD — official feed records when reachable | **Degraded (`network_error`)** in the deployed request. A separate bounded local request also timed out; neither probe received an authentication rejection, so the key is not verified. | `AIRWISE_ENABLE_LIVE_CPCB`, `DATA_GOV_IN_API_KEY`, `DATA_GOV_IN_RESOURCE_ID` |
+| Open-Meteo / CAMS Global — model forecast | **Available** in the warm probe. Coarse regional model (about 45 km grid; source metadata reports a 3-hour base time step), not a station or street-level observation. | `AIRWISE_ENABLE_CAMS_FORECAST`, `AIRWISE_OPEN_METEO_NON_COMMERCIAL_CONFIRMED` |
+| Open-Meteo — meteorological context | **Available** after an explicit live Delhi request; separate weather product, subject to provider quota/terms. A previous 429 was observed; availability is not assumed. | `AIRWISE_ENABLE_OPEN_METEO_WEATHER`, `AIRWISE_OPEN_METEO_NON_COMMERCIAL_CONFIRMED` |
+| NASA FIRMS — satellite thermal detections | **Available; empty result** after an explicit Delhi-area request (0 detections returned). This does not establish that no fires or pollution exist, and does not imply causality. | `AIRWISE_ENABLE_FIRMS_FIRE`, `NASA_FIRMS_MAP_KEY`, `NASA_FIRMS_SOURCE` |
+| Nominatim — submitted place search/reverse lookup | **Available** in the warm probe; subject to the public service usage policy and required OpenStreetMap attribution. | `GEOCODER_PROVIDER`, `GEOCODER_BASE_URL`, `GEOCODER_USER_AGENT` |
+| IMD weather | **Disabled / unsupported** in this deployment; no active approved adapter is claimed. | `AIRWISE_ENABLE_IMD_WEATHER`, `IMD_API_TOKEN` |
+| OpenAI Responses — optional explanation only | **Disabled**; deterministic explanations remain available. | `OPENAI_CHAT_ENABLED`, `OPENAI_API_KEY`, `OPENAI_MODEL` |
+
+After one bounded live request per applicable endpoint, the latest observed source counts were **5 operational, 1 degraded and 2 disabled**: OpenAQ, CAMS, Open-Meteo weather, NASA FIRMS (valid empty response) and Nominatim operational; CPCB connection failure; IMD and OpenAI disabled. API health was `ok/ready`. Check [`GET /api/v1/source-status`](https://airwise-api-ixcr.onrender.com/api/v1/source-status) for current sanitized process state. These states can reset or change after a cold start. Never treat a configured key as proof that a provider authenticated or returned usable data.
+
+### Source and provider references
+
+- [OpenAQ API documentation](https://docs.openaq.org/)
+- [Open-Meteo Air Quality API and CAMS model information](https://open-meteo.com/en/docs/air-quality-api)
+- [Open-Meteo weather API](https://open-meteo.com/en/docs)
+- [India data.gov.in CPCB dataset catalogue](https://www.data.gov.in/resource/real-time-air-quality-index-various-locations)
+- [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/)
+- [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) and [OpenStreetMap attribution](https://www.openstreetmap.org/copyright)
+
+## Assumptions, limitations and future work
+
+- A nearby station measures at that station; it does not measure a user's personal dose, home, classroom or workplace.
+- CAMS is a coarse grid forecast. It cannot resolve a street, route, room or individual exposure, and is not CPCB AQI.
+- Satellite fire detections are thermal observations, not pollutant measurements or proof of local causation.
+- No value is inferred when a source is missing. Station averages, units and model steps may not be comparable.
+- AIRWISE does not diagnose, treat, prescribe medication, calculate personal disease risk, guarantee that activity is safe, or estimate measured carbon savings.
+- Provider coverage, licensing, availability, free-tier quotas and hosting behavior can change. Open-Meteo terms must be rechecked for the intended use; free hosting does not imply a service-level guarantee.
+- Account persistence depends on managed Auth configuration, applied migrations, working RLS and provider allowlists. Live two-account isolation has not been verified.
+- **Proposed, not deployed:** an Indore pilot could evaluate task success, decision usability, coverage, action feasibility, latency and privacy incidents with consent. No partnership, adoption or outcome is claimed.
+
+## Quick start (Windows PowerShell)
+
+**Runtime evidence:** backend declares Python `>=3.11` in `backend/pyproject.toml`; Render pins Python 3.12.8 and CI tests Python 3.12. CI uses Node 22; the project does not declare a narrower `engines` range. Dependencies are in `backend/requirements.txt`, `frontend/package.json` and `frontend/package-lock.json`.
+
+1. Install Python 3.12, Node 22 and Git. From the repository root:
+
+   ```powershell
+   Copy-Item .env.example .env
+   Copy-Item frontend\.env.example frontend\.env.local
+   py -3.12 -m venv backend\.venv
+   .\backend\.venv\Scripts\python -m pip install -r backend\requirements.txt
+   Set-Location frontend
+   npm ci
+   Set-Location ..
+   ```
+
+2. Start the API (PowerShell window 1):
+
+   ```powershell
+   .\backend\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+   ```
+
+   Health: <http://127.0.0.1:8000/api/v1/health> · OpenAPI docs: <http://127.0.0.1:8000/docs>.
+
+3. Start the web app (PowerShell window 2):
+
+   ```powershell
+   Set-Location frontend
+   npm run dev -- --host 127.0.0.1 --port 5173
+   ```
+
+   Open <http://127.0.0.1:5173>. Guest mode does not require an account or paid AI key. With the checked-in sample defaults, optional live feeds may be disabled; the app must show unavailable states rather than invent values. CAMS can be enabled only after confirming current provider terms: set `AIRWISE_ENABLE_CAMS_FORECAST=true` and `AIRWISE_OPEN_METEO_NON_COMMERCIAL_CONFIRMED=true` in the ignored repository `.env` only when applicable.
+
+The backend loads the ignored repository-root `.env` independent of working directory. Frontend local configuration is in ignored `frontend/.env.local`; the template uses `VITE_API_BASE_URL=http://localhost:8000` and `VITE_DATA_MODE=live`. The API client adds `/api/v1` to its base URL. `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` and `VITE_CLERK_PUBLISHABLE_KEY` are public build values; all provider/service-role/OpenAI secrets are backend-only. Keep `.env` and `.env.local` untracked.
+
+## Tests and CI
+
+From the repository root:
+
+```powershell
+.\backend\.venv\Scripts\python -m pytest backend\tests -c backend\pyproject.toml -q
+Set-Location frontend
+npm ci
 npm run typecheck
 npm test
 npm run build
-npm run dev -- --host 0.0.0.0 --port 5173
 ```
 
-Set `VITE_DATA_MODE=live` and `VITE_API_BASE_URL=http://localhost:8000/api/v1` for local browser-to-backend requests. If the API base URL is absent or a provider fails, the UI intentionally shows an unavailable state and general, non-environmental preparedness guidance.
+GitHub Actions uses Python 3.12 and Node 22 and runs backend tests/OpenAPI parity, frontend install/typecheck/tests/build, frontend bundle scanning and `ops/check_submission_size.py`. On the 30 November 2026 integration run, the backend suite passed **89 tests**, the frontend suite passed **54 tests**, TypeScript checking passed and the production build passed. The build has a non-blocking warning for the lazy MapLibre chunk; do not treat a successful build as a bundle-performance benchmark.
 
-## Verification
+Tests use controlled fixtures/mocks and are not live-provider proof. Live probes use only documented public endpoints and authorized existing configuration, one small request at a time; avoid repeated polling or load tests. A proper persistence release check requires two authorized test accounts: create a record as A, attempt list/read/update/delete as B, verify anonymous denial, then verify refresh/logout/account-switch behavior. Static or mocked tests do not establish live RLS isolation.
 
-- `GET /api/v1/health` distinguishes process liveness, readiness, and sanitized dependency status without probing providers or exposing credentials. Readiness requires a fresh CAMS response for the daily summary/forecast path; a map-only provider response is not enough.
-- `GET /api/v1/source-status` reports `loading`, `available`, `stale`, `disabled`, or `unavailable` source state; a configured provider remains `loading` until this process has verified a request. `demo` is test-only.
-- The summary path queries CPCB and OpenAQ concurrently with a bounded wait, so a slow official-feed page does not block a verified station response. CPCB pagination has a bounded raw-record window and exposes a coverage limitation if it truncates.
-- Explore shows separately attributed nearby station concentrations and optional NASA FIRMS satellite context; hotspots are never presented as AQI or proof of causation. Account-saved places require the authenticated backend and migration to be provisioned before they can persist across devices.
-- Local Learning is a curated source library backed by the application evidence catalog; its review checkboxes persist only on the current browser.
-- Production deployment and managed-service provisioning require explicit operator action in Render/Supabase/Clerk. See `coordination/USER_CONNECTION_GUIDE.md`.
+## Security and privacy
 
-## Six-criterion evidence
+- Guest access remains available. The deployed Supabase project was observed with email enabled and Google disabled. The Google OAuth button is now hidden by default and appears only when the static build explicitly sets `VITE_SUPABASE_GOOGLE_ENABLED=true`; set that only after the provider and redirect allowlist are configured. Clerk UI is used only when `VITE_CLERK_PUBLISHABLE_KEY` is configured. Do not treat either provider configuration as proof of end-to-end account readiness.
+- The backend validates signed JWTs against configured JWKS/issuer, expiry, allowed algorithms, audience where applicable and the `authenticated` database role; owner IDs come from verified subjects. Supabase requests forward the user's JWT rather than using a service-role key for normal user data. See [backend auth](backend/app/security/auth.py) and [user data store](backend/app/services/supabase_store.py).
+- Migrations under `supabase/migrations/` define identity/history and Clerk persistence. Review current Supabase migration history and policies before applying; do not replay the baseline or run a production migration blindly. Live two-account RLS, OAuth provider configuration and recovery delivery remain external checks.
+- API/provider secrets and `SUPABASE_SERVICE_ROLE_KEY` belong only in the backend host's private environment. `VITE_*` values are public. `.env` and `frontend/.env.local` are ignored. Logs should not contain provider keys, raw authorization headers or precise private locations.
+- Coordinates are requested only after an explicit browser action or chosen manually; device location/history behavior is described in the UI. Saved account data requires Auth + database/RLS provisioning; guest local data remains browser-local.
+- Rate/body/provider limits and bounded external timeouts are configured in `backend/app/config.py`. This project does not claim blanket security, privacy-law or WCAG certification.
 
-See [Evaluation evidence ledger](docs/EVALUATION_EVIDENCE.md). It separates static, unit, mocked integration, live-provider and deployed observations and records residual blockers.
+## Deployment, support and eligibility
 
-| Criterion | Evidence anchor | Latest observed verification |
-|---|---|---|
-| Code Quality | `backend/app/`, `frontend/src/`, `contracts/openapi.yaml` | 89 backend tests, 53 frontend tests, typecheck and build passed |
-| Security | `backend/app/security/auth.py`, `backend/app/services/supabase_store.py`, `supabase/migrations/` | Auth negative and account-switch tests passed; live isolation remains a gated external check |
-| Efficiency | `backend/app/adapters/base.py`, `backend/app/services/air_service.py` | Slow-provider concurrency and coalescing tests passed; build and chunk size recorded |
-| Testing | `backend/tests/`, `frontend/src/ui/` | Latest suites and commands recorded in the evidence ledger |
-| Accessibility | `frontend/src/ui/App.test.tsx`, `frontend/src/ui/AccountAuth.test.tsx` | Keyboard, status, mobile and table/legend journeys passed in Vitest |
-| Problem alignment | `backend/app/services/recommendation_engine.py`, `backend/app/services/air_service.py` | Six personas, strict budget, indoor context and observation/forecast conflict tests passed |
+The [Render Blueprint](render.yaml) declares two existing services: `airwise-api` (FastAPI) and `airwise-web` (Vite static site with SPA rewrite). Backend CORS is restricted with `CORS_ORIGINS`; public API and web addresses are listed above. Blueprint deploys are gated by passing checks. Backend keys are private Render environment values; frontend `VITE_*` values are embedded in the public build. Changing a static-site public value requires rebuilding/redeploying the frontend. Roll back through the relevant Render service's previous successful deploy; verify health and a guest journey afterward.
 
-## Deployment (Render Blueprint)
-See `coordination/USER_CONNECTION_GUIDE.md` for step-by-step Render, Supabase migration/SMTP/RLS, and verification instructions.
+Provider terms and attribution apply independently of hosting tier. The app identifies the source and data kind, links to provider documentation, and keeps station observations, forecasts, weather and FIRMS detections separate. For managed environment setup see [coordination/USER_CONNECTION_GUIDE.md](coordination/USER_CONNECTION_GUIDE.md).
+
+The deployment reports 5/8 listed external providers operational in the latest bounded probe. **8/8 is not currently achievable without external changes:** CPCB's data.gov.in connection is timing out; there is no approved/implemented IMD adapter or token; and OpenAI runtime is intentionally disabled with no configured key/model. Do not mark an unverified provider operational. Separately, the repository is public and the GitHub-reported size is below 10 MB, but the current remote has both `main` and `agent/backend-core-api`; the Build 2036 acceptance matrix requires exactly one remote branch and new-repository/reuse eligibility has not been confirmed. No branch was deleted or history rewritten. Therefore competition eligibility is **not certified**; obtain organizer confirmation before creating or exporting a submission repository. No portal submission has been made.

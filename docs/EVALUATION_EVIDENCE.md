@@ -1,32 +1,58 @@
 # AIRWISE Evaluation Evidence
 
-Observed on 2026-11-30. Environment: Windows 11, Python 3.12, Node 24.19.0.
-These are observed checks, not simulated criterion scores.
+Observed **30 November 2026** on Windows 11, Python 3.12 and Node 24.19.0. Local verification used the working tree based on pushed commit `16389e9`; the changes recorded here were not yet committed or exercised by GitHub Actions at the time of writing. Evidence is factual and does not imply a contest score.
 
-| Criterion | Requirement | Implementation / symbol | Verification | Observed result | Proof level | Commit / limitation |
-|---|---|---|---|---|---|---|
-| Code Quality | Source/adapter/decision boundaries remain typed and maintainable | `backend/app/services/air_service.py`, `backend/app/services/recommendation_engine.py`, `frontend/src/app/AirContext.tsx`, `contracts/openapi.yaml` | Backend pytest, frontend Vitest, TypeScript, Vite build | 89 backend tests passed; 53 frontend tests passed; typecheck passed; build passed | Unit + integration + build | Commit `9c42daa`; Vite reports the existing lazy map chunk advisory |
-| Security | JWT fail closed, user-owned resources, RLS, secret-free public bundle | `backend/app/security/auth.py`, `backend/app/services/supabase_store.py`, `supabase/migrations/` | Auth/ownership tests and secret/diff scan | JWT negative tests and account-switch tests pass; Google is disabled in the live Supabase provider settings | Static + mocked auth | Live two-account isolation remains BLOCKED until authorized test accounts/database migration verification |
-| Efficiency | Bounded providers, coalescing and stale-cache behavior | `backend/app/adapters/base.py`, `backend/app/services/air_service.py`, `backend/app/services/recommendation_engine.py` | Slow-CPCB/OpenAQ concurrency tests and frontend production build | Slow CPCB does not block verified OpenAQ; build succeeds with lazy map chunks | Unit/integration + build | Live concurrent latency is not claimed from mocked tests |
-| Testing | Core/failure/async user journeys run reproducibly | `backend/tests/`, `frontend/src/ui/App.test.tsx`, `frontend/src/ui/AccountAuth.test.tsx` | `pytest backend/tests -c backend/pyproject.toml -q`; `npm test`; `npm run typecheck`; `npm run build` | 89 backend and 53 frontend tests passed; build/typecheck passed | Unit + mocked integration + browser component journeys | One Starlette/httpx deprecation warning remains |
-| Accessibility | Keyboard, status, mobile and chart/table alternatives | `frontend/src/app/AppShell.tsx`, `frontend/src/pages/TodayPage.tsx`, `frontend/src/components/TimeSeriesChart.tsx`, `frontend/src/ui/App.test.tsx` | Vitest journey and manual code review | 360/390/768/desktop behavior remains in tested source; keyboard and status journeys pass | Component/browser mock + static review | No unsupported WCAG 2.2 conformance claim |
-| Problem Alignment | Context-aware plans keep station, forecast and missing evidence separate | `backend/app/services/recommendation_engine.py`, `backend/app/services/air_service.py`, `frontend/src/pages/PlanPage.tsx` | Persona/budget/conflict/no-data tests; live deployed API probes | Six personas and strict no-cost behavior pass; fresh 107.6 station precedence test passes over 47.5 CAMS; Delhi live CAMS returned 200 | Unit/integration + live provider/deployed API | Live CPCB/OpenAQ/Weather/FIRMS statuses remain as separately reported limitations |
+| Criterion | Requirement and implementation evidence | Verification and observed result | Gate / limitation |
+|---|---|---|---|
+| Code Quality | Typed API schemas in `backend/app/schemas/api.py`; provider adapters under `backend/app/adapters/`; air decision logic in `backend/app/services/air_service.py` and `backend/app/services/recommendation_engine.py`; frontend `frontend/src/app/AirContext.tsx`; OpenAPI contract parity | Backend tests **89 passed**; frontend tests **54 passed**; `npm run typecheck` passed; `npm run build` passed | **PASS for these checks.** Vite reports a non-blocking MapLibre chunk over 500 kB. |
+| Security | JWT validation in `backend/app/security/auth.py`; ownership-scoped account storage in `backend/app/services/supabase_store.py`; database policies/migrations under `supabase/migrations/`; Google OAuth build flag defaults false | Automated authentication/ownership tests pass; live Supabase settings showed email enabled and Google disabled | **PARTIAL.** No authorized two-account live RLS test, current migration-ledger verification or account recovery delivery check. |
+| Efficiency | Bounded timeouts, cache, stale handling and coalescing in `backend/app/adapters/base.py`; bounded provider fanout in `backend/app/services/air_service.py` | Backend suite includes delayed-provider, cache and concurrency regressions; frontend production build passed | **PARTIAL.** No production latency distribution, concurrent load benchmark or comparative bundle benchmark was run. |
+| Testing | `backend/tests/`, `frontend/src/ui/App.test.tsx`, `frontend/src/ui/AccountAuth.test.tsx` | `.\backend\.venv\Scripts\python.exe -m pytest backend\tests -c backend\pyproject.toml -q`: **89 passed**. `npm test`: **54 passed**. `npm run typecheck`: passed. `npm run build`: passed. | **PASS for local checks.** Backend emitted one Starlette/httpx deprecation warning; GitHub Actions for the changed tree was pending. |
+| Accessibility | App navigation in `frontend/src/app/AppShell.tsx`; status/source information in Today; chart/table alternative in `frontend/src/components/TimeSeriesChart.tsx`; component journeys in `frontend/src/ui/App.test.tsx` | Tests cover keyboard completion, mobile navigation, status announcements and chart/table access | **PARTIAL.** No full viewport audit or formal WCAG conformance/third-party scan is claimed. |
+| Problem Statement Alignment | Evidence precedence in `backend/app/services/air_service.py`; persona/budget selection in `backend/app/services/recommendation_engine.py`; Daily Plan UI in `frontend/src/pages/PlanPage.tsx` | Automated tests cover conflicting station/model values, missing data, personas and budget. Live Delhi probes verified OpenAQ, CAMS, weather, FIRMS and geocoder requests. | **PARTIAL.** Five of eight listed providers operational in the latest probe; CPCB degraded and IMD/OpenAI disabled. Personal exposure and measured impact are not claimed. |
 
 ## Live deployment observations
 
-- Deployed API health: HTTP 200, `liveness=healthy`, `readiness=ready`.
-- Pre-deploy Delhi summary probe: HTTP 200, `record_type=forecast`, provider `open_meteo_cams`, 45 km grid.
-- Post-push warm Delhi summary probe: HTTP 200, `record_type=observation`, provider `openaq_v3`; the CAMS process was still `loading`/readiness `degraded` at that instant. This is retained as cold-process evidence, not as a claim that CAMS was unavailable overall.
-- GitHub `AIRWISE CI` for commit `6b0dca6`: success.
-- Deployed source status: CAMS available; CPCB/OpenAQ/FIRMS/Nominatim process states remain loading or unverified until a successful live request; weather remains loading; IMD and OpenAI disabled.
-- Deployed frontend root: HTTP 200.
-- Live Supabase public auth settings: email enabled, Google disabled.
+All provider requests were bounded, one-off checks to documented public endpoints for Delhi on 30 November 2026. Provider health is process-local and can reset on a cold start.
 
-## Known limitations and blocked external checks
+| Provider | Latest observed state | Evidence / limitation |
+|---|---|---|
+| OpenAQ v3 | **Available** | Deployed source status recorded a verified success and six supported latest sensor readings. |
+| CAMS Global forecast | **Available** | Deployed `/api/v1/air/summary` and forecast checks returned a live model response; regional grid, not a station. |
+| Open-Meteo weather | **Available** | `/api/v1/context/weather` returned a fresh response for Delhi. This is separate meteorological context. |
+| NASA FIRMS | **Available (empty)** | `/api/v1/context/fires` succeeded and returned zero detections in the requested area/time window. Empty is not evidence that fires or pollution are absent. |
+| Nominatim geocoder | **Available** | Deployed reverse-lookup status was successful. |
+| CPCB / data.gov.in | **Degraded (`network_error`)** | Deployed request had no successful retrieval. A separate local request using existing configured values timed out at both configured retries and one bounded 25-second attempt; authentication was not rejected or verified. |
+| IMD weather | **Disabled / unsupported** | No approved adapter is active in this deployment and no token is configured. Open-Meteo is not IMD. |
+| OpenAI Responses | **Disabled** | No local API key/model are configured; deterministic explanations remain active. No runtime AI request was made. |
 
-- Database: live protected-request connectivity is not equivalent to live two-user RLS verification.
-- CPCB: network state was observed as unavailable; authentication is not inferred from key presence.
-- Open-Meteo weather: live 429 state requires quota-aware behavior, not aggressive retry.
-- Runtime AI: disabled; deterministic explanations remain operational.
-- Clerk/Supabase: one supported auth path must be configured and allowlisted before account cutover claims.
-- Presentation: update only from these observed results; do not add a simulated score or award.
+The resulting observed count was **5 operational, 1 degraded, 2 disabled**. The deployed API health endpoint returned HTTP 200 with `liveness=healthy` and `readiness=ready`; this process-level state does not guarantee every optional provider works. The current sanitized status can be checked at [`GET /api/v1/source-status`](https://airwise-api-ixcr.onrender.com/api/v1/source-status).
+
+Additional observations:
+
+- The previous pushed commit `16389e9` passed GitHub `AIRWISE CI`; changes in the current working tree had not yet been pushed.
+- Deployed frontend root returned HTTP 200.
+- Supabase public auth settings were observed with email enabled and Google disabled. The live two-user isolation and migration state remain unverified.
+- GitHub About metadata points to the deployed guest app and describes the Climate & Clean Energy / CleanTech vertical.
+
+## Blockers and release-gate status
+
+- **8/8 providers is not verified or currently attainable from the existing configuration.** CPCB is timing out; IMD has no active approved adapter or token; OpenAI has no configured key/model and remains disabled.
+- Do not enable OpenAI by flipping a flag alone: a valid key/model and authorization for external processing/costs are required.
+- Do not mark the CPCB credential authenticated merely because it exists in a local environment; no successful or rejected-auth response was observed.
+- Live protected-request connectivity is not equivalent to a two-user RLS check. Verify the migration ledger before any production migration; do not replay existing migrations.
+- The remote repository has both `main` and `agent/backend-core-api`; the acceptance matrix requires one remote branch and new-repository/reuse eligibility is not confirmed. No branch was deleted or history rewritten.
+- The demo's anonymous playback, portal submission and organizer eligibility confirmation have not been verified. No portal submission was made.
+- No evaluation score, emissions reduction, health outcome, WCAG certification, service-level guarantee or qualification claim is made.
+
+## Reproducible local checks
+
+```powershell
+.\backend\.venv\Scripts\python.exe -m pytest backend\tests -c backend\pyproject.toml -q
+Set-Location frontend
+npm test
+npm run typecheck
+npm run build
+```
+
+Tests use controlled fixtures/mocks unless a live endpoint is explicitly described above. Keep provider credentials out of terminal captures, logs, screenshots, tracked files and frontend bundles.

@@ -103,6 +103,8 @@ services:
         sync: false
       - key: VITE_CLERK_PUBLISHABLE_KEY
         sync: false
+      - key: VITE_SUPABASE_GOOGLE_ENABLED
+        value: "false"
       - key: VITE_MAP_ENGINE
         value: maplibre
       - key: VITE_MAP_STYLE_URL
