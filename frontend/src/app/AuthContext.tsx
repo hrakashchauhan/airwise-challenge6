@@ -39,6 +39,7 @@ import type {
 
 type AuthContextValue = {
   supabaseConfigured: boolean;
+  authConfigured: boolean;
   user: User | null;
   authLoading: boolean;
   recoveryMode: boolean;
@@ -92,6 +93,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { locale, setLocale } = useTheme();
   const supabaseConfigured = isSupabaseConfigured();
+  const authConfigured = supabaseConfigured || Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim());
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(() => supabaseConfigured);
   const [recoveryMode, setRecoveryMode] = useState(false);
@@ -530,6 +532,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       supabaseConfigured,
+      authConfigured,
       user,
       authLoading,
       recoveryMode,
@@ -597,6 +600,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLocale,
       signOut,
       supabaseConfigured,
+      authConfigured,
       switchReportWindow,
       user,
     ],

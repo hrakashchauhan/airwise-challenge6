@@ -12,7 +12,7 @@ import type { BudgetCode, PersonaCode } from '../types';
 export function SettingsPage() {
   const { preference, prefersReducedMotion, locale, t, setPreference, setLocale } = useTheme();
   const {
-    supabaseConfigured,
+    authConfigured,
     user,
     authLoading,
     recoveryMode,
@@ -172,7 +172,7 @@ export function SettingsPage() {
             </h2>
           </div>
 
-          {!supabaseConfigured ? (
+          {!authConfigured ? (
             <div className="settings-row">
               <div className="settings-row-copy">
                 <strong>Cloud authentication not configured in this build</strong>
