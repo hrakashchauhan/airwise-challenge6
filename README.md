@@ -64,7 +64,7 @@ flowchart LR
 
 ## Six-criterion evidence matrix
 
-Observed **30 November 2026** on Windows 11 / Python 3.12 / Node 24.19.0, local working tree based on pushed commit `16389e9`. These are engineering checks, not a scored evaluation.
+Observed **30 November 2026** on Windows 11 / Python 3.12 / Node 24.19.0, commit `6f4a79b`. Local tests and GitHub Actions passed for this commit. These are engineering checks, not a scored evaluation.
 
 | Criterion | Implementation evidence | Verification and observed result |
 |---|---|---|

@@ -1,13 +1,13 @@
 # AIRWISE Evaluation Evidence
 
-Observed **30 November 2026** on Windows 11, Python 3.12 and Node 24.19.0. Local verification used the working tree based on pushed commit `16389e9`; the changes recorded here were not yet committed or exercised by GitHub Actions at the time of writing. Evidence is factual and does not imply a contest score.
+Observed **30 November 2026** on Windows 11, Python 3.12 and Node 24.19.0. Local verification and GitHub Actions passed for app commit `6f4a79b`. Evidence is factual and does not imply a contest score.
 
 | Criterion | Requirement and implementation evidence | Verification and observed result | Gate / limitation |
 |---|---|---|---|
 | Code Quality | Typed API schemas in `backend/app/schemas/api.py`; provider adapters under `backend/app/adapters/`; air decision logic in `backend/app/services/air_service.py` and `backend/app/services/recommendation_engine.py`; frontend `frontend/src/app/AirContext.tsx`; OpenAPI contract parity | Backend tests **89 passed**; frontend tests **54 passed**; `npm run typecheck` passed; `npm run build` passed | **PASS for these checks.** Vite reports a non-blocking MapLibre chunk over 500 kB. |
 | Security | JWT validation in `backend/app/security/auth.py`; ownership-scoped account storage in `backend/app/services/supabase_store.py`; database policies/migrations under `supabase/migrations/`; Google OAuth build flag defaults false | Automated authentication/ownership tests pass; live Supabase settings showed email enabled and Google disabled | **PARTIAL.** No authorized two-account live RLS test, current migration-ledger verification or account recovery delivery check. |
 | Efficiency | Bounded timeouts, cache, stale handling and coalescing in `backend/app/adapters/base.py`; bounded provider fanout in `backend/app/services/air_service.py` | Backend suite includes delayed-provider, cache and concurrency regressions; frontend production build passed | **PARTIAL.** No production latency distribution, concurrent load benchmark or comparative bundle benchmark was run. |
-| Testing | `backend/tests/`, `frontend/src/ui/App.test.tsx`, `frontend/src/ui/AccountAuth.test.tsx` | `.\backend\.venv\Scripts\python.exe -m pytest backend\tests -c backend\pyproject.toml -q`: **89 passed**. `npm test`: **54 passed**. `npm run typecheck`: passed. `npm run build`: passed. | **PASS for local checks.** Backend emitted one Starlette/httpx deprecation warning; GitHub Actions for the changed tree was pending. |
+| Testing | `backend/tests/`, `frontend/src/ui/App.test.tsx`, `frontend/src/ui/AccountAuth.test.tsx` | `.\backend\.venv\Scripts\python.exe -m pytest backend\tests -c backend\pyproject.toml -q`: **89 passed**. `npm test`: **54 passed**. `npm run typecheck`: passed. `npm run build`: passed. GitHub Actions run `46476297212` passed all jobs for `6f4a79b`. | **PASS for these checks.** Backend emitted one Starlette/httpx deprecation warning; GitHub Actions emitted non-blocking Node.js 20 deprecation annotations for actions. |
 | Accessibility | App navigation in `frontend/src/app/AppShell.tsx`; status/source information in Today; chart/table alternative in `frontend/src/components/TimeSeriesChart.tsx`; component journeys in `frontend/src/ui/App.test.tsx` | Tests cover keyboard completion, mobile navigation, status announcements and chart/table access | **PARTIAL.** No full viewport audit or formal WCAG conformance/third-party scan is claimed. |
 | Problem Statement Alignment | Evidence precedence in `backend/app/services/air_service.py`; persona/budget selection in `backend/app/services/recommendation_engine.py`; Daily Plan UI in `frontend/src/pages/PlanPage.tsx` | Automated tests cover conflicting station/model values, missing data, personas and budget. Live Delhi probes verified OpenAQ, CAMS, weather, FIRMS and geocoder requests. | **PARTIAL.** Five of eight listed providers operational in the latest probe; CPCB degraded and IMD/OpenAI disabled. Personal exposure and measured impact are not claimed. |
 
@@ -30,7 +30,7 @@ The resulting observed count was **5 operational, 1 degraded, 2 disabled**. The 
 
 Additional observations:
 
-- The previous pushed commit `16389e9` passed GitHub `AIRWISE CI`; changes in the current working tree had not yet been pushed.
+- GitHub `AIRWISE CI` run `46476297212` passed `secret-scan`, backend and frontend jobs for `6f4a79b`.
 - Deployed frontend root returned HTTP 200.
 - Supabase public auth settings were observed with email enabled and Google disabled. The live two-user isolation and migration state remain unverified.
 - GitHub About metadata points to the deployed guest app and describes the Climate & Clean Energy / CleanTech vertical.
