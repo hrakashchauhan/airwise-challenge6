@@ -5,7 +5,7 @@ services:
     plan: free
     autoDeployTrigger: checksPass
     buildCommand: pip install -r backend/requirements.txt
-    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1
+    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT --no-access-log --proxy-headers --forwarded-allow-ips=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1
     healthCheckPath: /api/v1/health
     envVars:
       - key: PYTHON_VERSION
@@ -17,7 +17,7 @@ services:
       - key: AIRWISE_ENABLE_CAMS_FORECAST
         value: "true"
       - key: AIRWISE_ENABLE_OPEN_METEO_WEATHER
-        value: "false"
+        value: "true"
       - key: AIRWISE_OPEN_METEO_NON_COMMERCIAL_CONFIRMED
         value: "true"
       - key: AIRWISE_DEMO_FALLBACK_ON_ERROR
@@ -36,6 +36,8 @@ services:
         sync: false
       - key: NASA_FIRMS_MAP_KEY
         sync: false
+      - key: NASA_FIRMS_SOURCE
+        value: VIIRS_SNPP_NRT
       - key: CLERK_ISSUER_URL
         value: https://stirred-camel-4589.clerk.accounts.dev
       - key: CLERK_JWKS_URL
@@ -72,10 +74,10 @@ services:
         value: https://xvwmvolauhtfslylvfmc.supabase.co/auth/v1/.well-known/jwks.json
       - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
-      - key: VITE_MAP_STYLE_URL
+      - key: MAP_STYLE_URL
         value: https://tiles.openfreemap.org/styles/liberty
-      - key: VITE_MAP_ATTRIBUTION
-        value: OpenFreeMap, OpenMapTiles, OpenStreetMap contributors
+      - key: GEOCODER_USER_AGENT
+        value: AIRWISE/1.0 (https://airwise-web.onrender.com)
       - key: CORS_ORIGINS
         value: https://airwise-web.onrender.com
 

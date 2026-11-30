@@ -5,6 +5,7 @@ import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -59,6 +60,21 @@ _VALID_GOALS: frozenset[str] = frozenset(
         "general_awareness",
     }
 )
+
+_CLERK_ACCOUNT_RESOURCES = {
+    "profiles": "app_profiles",
+    "user_preferences": "clerk_user_preferences",
+    "air_check_history": "clerk_air_check_history",
+    "plan_history": "clerk_plan_history",
+    "action_history": "clerk_action_history",
+    "ai_usage_daily": "clerk_ai_usage_daily",
+    "rpc/consume_ai_daily_quota": "rpc/consume_clerk_ai_daily_quota",
+}
+_ACCOUNT_HISTORY_TABLES = ("action_history", "plan_history", "air_check_history", "user_preferences")
+
+
+def _profile_owner_column(session: AuthenticatedSession) -> str:
+    return "user_id" if session.user.auth_provider == "clerk" else "id"
 
 
 def _from_db_persona(raw_persona: str | None, schedule_context: str | None = None) -> PersonaType:
@@ -162,7 +178,10 @@ class SupabaseUserDataStore:
         route_template: str | None = None,
     ) -> httpx.Response:
         base_url, pub_key = self._require_configured()
-        url = f"{base_url}/rest/v1/{path.lstrip('/')}"
+        resource = path.lstrip("/")
+        if session.user.auth_provider == "clerk":
+            resource = _CLERK_ACCOUNT_RESOURCES.get(resource, resource)
+        url = f"{base_url}/rest/v1/{resource}"
         try:
             response = await self._client.request(
                 method,
@@ -220,9 +239,16 @@ class SupabaseUserDataStore:
         )
 
         if response.status_code == 401:
+            if session.user.auth_provider == "clerk":
+                raise APIError(
+                    503, "DATABASE_AUTH_REJECTED",
+                    "Account storage did not accept this Clerk session. Check the database identity integration.",
+                )
             raise APIError(401, "AUTH_INVALID", "Authentication token was rejected by the database.")
         if response.status_code == 403 or pg_code == "42501":
             raise APIError(403, "FORBIDDEN", "Access to this account resource is denied.")
+        if pg_code in {"PGRST202", "PGRST205", "42P01", "42883"}:
+            raise APIError(503, "DATABASE_SCHEMA_NOT_READY", "Account storage has not finished provisioning.")
         if response.status_code == 404:
             raise APIError(404, "NOT_FOUND", "Requested record was not found.")
         if response.status_code == 409 or pg_code == "23505":
@@ -232,7 +258,7 @@ class SupabaseUserDataStore:
         raise APIError(503, "DATABASE_UNAVAILABLE", "Account database returned an upstream error.")
 
     def _to_profile_response(self, row: dict[str, Any], session: AuthenticatedSession) -> UserProfileResponse:
-        owner_id = str(row.get("id") or "")
+        owner_id = str(row.get(_profile_owner_column(session)) or "")
         assert_resource_owner(session.user, owner_id)
         locale = row.get("locale") if row.get("locale") in ("en", "hi") else "en"
         return UserProfileResponse(
@@ -304,13 +330,14 @@ class SupabaseUserDataStore:
     async def get_profile(
         self, session: AuthenticatedSession, *, request_id: str | None = None
     ) -> UserProfileResponse:
+        owner_col = _profile_owner_column(session)
         resp = await self._request(
             "GET",
             "profiles",
             session=session,
             params={
-                "select": "id,display_name,locale,onboarding_completed,created_at,updated_at",
-                "id": f"eq.{session.user.user_id}",
+                "select": f"{owner_col},display_name,locale,onboarding_completed,created_at,updated_at",
+                owner_col: f"eq.{session.user.user_id}",
                 "limit": "1",
             },
             request_id=request_id,
@@ -334,7 +361,7 @@ class SupabaseUserDataStore:
             "profiles",
             session=session,
             json_body={
-                "id": session.user.user_id,
+                _profile_owner_column(session): session.user.user_id,
                 "display_name": display_name or None,
                 "locale": payload.locale,
                 "onboarding_completed": payload.onboarding_completed,
@@ -366,13 +393,14 @@ class SupabaseUserDataStore:
         if not body:
             return await self.get_profile(session, request_id=request_id)
 
+        owner_col = _profile_owner_column(session)
         resp = await self._request(
             "PATCH",
             "profiles",
             session=session,
             params={
-                "id": f"eq.{session.user.user_id}",
-                "select": "id,display_name,locale,onboarding_completed,created_at,updated_at",
+                owner_col: f"eq.{session.user.user_id}",
+                "select": f"{owner_col},display_name,locale,onboarding_completed,created_at,updated_at",
             },
             json_body=body,
             prefer="return=representation",
@@ -1021,68 +1049,67 @@ class SupabaseUserDataStore:
         *,
         request_id: str | None = None,
     ) -> AccountDeleteResponse:
-        """Delete user-owned tables and optionally invoke Clerk user deletion when configured."""
+        """Remove account data before deleting the verified login identity."""
         uid = session.user.user_id
-        deleted_tables: list[str] = []
-
-        # User-owned tables ordered children-before-parents. Uses RLS user session first;
-        # uses service role for server tables if configured.
-        rls_tables = [
-            ("saved_places", "user_id"),
-            ("actions", "user_id"),
-            ("plans", "user_id"),
-            ("air_checks", "user_id"),
-            ("user_preferences", "user_id"),
-            ("user_profiles", "id"),
-        ]
-        for table, col in rls_tables:
-            resp = await self._request(
-                "DELETE",
-                table,
-                session=session,
-                params={col: f"eq.{uid}"},
-                request_id=request_id,
-                route_template="/api/v1/me",
-            )
-            if resp.status_code < 400:
-                deleted_tables.append(table)
-
-        if self._settings.resolved_service_role_key():
-            for table, col in (("app_profiles", "user_id"), ("auth_identity_map", "subject_id"), ("ai_usage_daily", "user_id")):
-                try:
-                    adm_resp = await self._admin_rest_request("DELETE", table, params={col: f"eq.{uid}"})
-                    if adm_resp.status_code < 400:
-                        deleted_tables.append(table)
-                except (APIError, httpx.HTTPError):
-                    pass
-
-        clerk_deleted = False
+        is_clerk = session.user.auth_provider == "clerk"
+        self._require_configured()
+        service_key = self._settings.resolved_service_role_key()
         clerk_secret = self._settings.resolved_clerk_secret_key()
-        if clerk_secret and session.user.auth_provider == "clerk":
-            try:
-                c_resp = await self._client.request(
-                    "DELETE",
-                    f"https://api.clerk.com/v1/users/{uid}",
-                    headers={"Authorization": f"Bearer {clerk_secret}"},
-                    timeout=self._settings.upstream_timeout_seconds,
+        if not service_key or (is_clerk and not clerk_secret):
+            raise APIError(503, "ACCOUNT_DELETE_NOT_CONFIGURED", "Account deletion is not configured on this server.")
+
+        deleted_tables: list[str] = []
+        await self._request(
+            "DELETE", "saved_places", session=session, params={"user_id": f"eq.{uid}"},
+            request_id=request_id, route_template="/api/v1/me",
+        )
+        deleted_tables.append("saved_places")
+
+        if is_clerk:
+            # Ordinary account tables remain protected by the user's own RLS session.
+            for table in (*_ACCOUNT_HISTORY_TABLES, "profiles"):
+                await self._request(
+                    "DELETE", table, session=session, params={"user_id": f"eq.{uid}"},
+                    request_id=request_id, route_template="/api/v1/me",
                 )
-                if c_resp.status_code in (200, 204, 404):
-                    clerk_deleted = True
-            except httpx.HTTPError as exc:
-                emit_event(
-                    self._logger,
-                    logging.WARNING,
-                    "clerk_user_delete_failed",
-                    request_id=request_id,
-                    error_class=type(exc).__name__,
-                )
+                deleted_tables.append(_CLERK_ACCOUNT_RESOURCES[table])
+            for table, owner_column in (("clerk_ai_usage_daily", "user_id"), ("auth_identity_map", "subject_id")):
+                try:
+                    response = await self._admin_rest_request("DELETE", table, params={owner_column: f"eq.{uid}"})
+                except httpx.RequestError as exc:
+                    raise APIError(503, "ACCOUNT_DELETE_UNAVAILABLE", "Account cleanup could not finish. Please retry.") from exc
+                if response.status_code >= 400:
+                    raise APIError(503, "ACCOUNT_DELETE_UNAVAILABLE", "Account cleanup could not finish. Please retry.")
+                deleted_tables.append(table)
+            identity_url = f"https://api.clerk.com/v1/users/{quote(uid, safe='')}"
+            identity_headers = {"Authorization": f"Bearer {clerk_secret}"}
+        else:
+            # Supabase Auth cascades to legacy UUID-owned tables, including profiles and quota.
+            validated_uid = _validate_uuid(uid, "Supabase user ID")
+            base_url = (self._settings.supabase_url or "").strip().rstrip("/")
+            identity_url = f"{base_url}/auth/v1/admin/users/{validated_uid}"
+            identity_headers = {"apikey": service_key, "Authorization": f"Bearer {service_key}"}
+
+        try:
+            response = await self._client.request(
+                "DELETE",
+                identity_url,
+                headers=identity_headers,
+                timeout=self._settings.upstream_timeout_seconds,
+            )
+        except httpx.RequestError as exc:
+            raise APIError(503, "ACCOUNT_DELETE_UNAVAILABLE", "The login provider did not confirm deletion. Please retry.") from exc
+        if response.status_code not in (200, 204, 404):
+            raise APIError(503, "ACCOUNT_DELETE_UNAVAILABLE", "The login provider did not confirm deletion. Please retry.")
+        if not is_clerk:
+            deleted_tables.extend((*_ACCOUNT_HISTORY_TABLES, "profiles", "ai_usage_daily"))
 
         return AccountDeleteResponse(
             deleted=True,
             user_id=uid,
             provider=session.user.auth_provider,
             deleted_tables=deleted_tables,
-            clerk_deleted=clerk_deleted,
+            clerk_deleted=is_clerk,
         )
 
     async def process_clerk_webhook_event(
@@ -1158,8 +1185,15 @@ class SupabaseUserDataStore:
             )
             action_taken = "upserted_identity_map"
         elif event_type == "user.deleted" and has_db_admin:
-            for table, col in (("saved_places", "user_id"), ("app_profiles", "user_id"), ("auth_identity_map", "subject_id")):
-                await self._admin_rest_request("DELETE", table, params={col: f"eq.{clerk_user_id}"})
+            account_tables = [
+                ("saved_places", "user_id"),
+                *[(_CLERK_ACCOUNT_RESOURCES[table], "user_id") for table in (*_ACCOUNT_HISTORY_TABLES, "profiles", "ai_usage_daily")],
+                ("auth_identity_map", "subject_id"),
+            ]
+            for table, col in account_tables:
+                response = await self._admin_rest_request("DELETE", table, params={col: f"eq.{clerk_user_id}"})
+                if response.status_code >= 400:
+                    raise APIError(503, "ACCOUNT_DELETE_UNAVAILABLE", "Account cleanup could not finish. Retry the event.")
             action_taken = "deleted_clerk_user_records"
 
         if has_db_admin:

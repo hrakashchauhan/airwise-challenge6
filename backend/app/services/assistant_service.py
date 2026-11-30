@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from app.adapters.provider_registry import openai_initial_source_status
 from app.config import Settings
 from app.data.evidence import EVIDENCE_REGISTRY, all_evidence_ids_valid, validate_evidence_ids
 from app.errors import APIError
@@ -25,6 +26,8 @@ from app.schemas.api import (
     IndoorContext,
     PersonaType,
     PlanRequest,
+    SourceOutcome,
+    SourceStatusItem,
 )
 from app.services.air_service import AirService
 from app.services.recommendation_engine import build_daily_plan
@@ -290,6 +293,40 @@ class AssistantService:
             max_clients=8,
         )
         self._daily_quota = AsyncDailyQuotaLimiter()
+        self._openai_status = openai_initial_source_status(settings)
+
+    def source_status(self) -> SourceStatusItem:
+        return self._openai_status
+
+    def _record_openai_result(self, response: AssistantResponse | None, reason: str | None) -> None:
+        if response is not None:
+            self._openai_status = self._openai_status.model_copy(update={
+                "status": "available",
+                "authentication": "verified",
+                "outcome": "data",
+                "last_success_at": datetime.now(timezone.utc),
+                "note": "The Responses API returned a validated evidence explanation.",
+            })
+            return
+
+        known_failures: dict[str, tuple[SourceOutcome, str]] = {
+            "ai_auth_error": ("provider_error", "The Responses API denied access. Check the key and project permissions."),
+            "ai_timeout": ("timeout", "The Responses API request timed out."),
+            "ai_network_error": ("network_error", "The Responses API could not be reached."),
+            "ai_rate_limited": ("rate_limited", "The Responses API rate limit was reached."),
+            "ai_quota_exceeded": ("rate_limited", "The OpenAI project quota was reached."),
+            "ai_invalid_model": ("provider_error", "The configured model does not support this integration."),
+            "ai_invalid_request": ("provider_error", "The Responses API rejected the request or configured model."),
+        }
+        outcome, note = known_failures.get(
+            reason or "", ("provider_error", "No validated evidence explanation was returned.")
+        )
+        self._openai_status = self._openai_status.model_copy(update={
+            "status": "unavailable",
+            "authentication": "rejected" if reason == "ai_auth_error" else self._openai_status.authentication,
+            "outcome": outcome,
+            "note": f"{note} Deterministic evidence explanations are active.",
+        })
 
     def _check_rate_limit(self, rate_key: str, request_id: str | None) -> None:
         global_ok, global_retry = self._global_limiter.check_and_record("global")
@@ -505,6 +542,7 @@ class AssistantService:
 
         upstream_req_id = response.headers.get("x-request-id") or response.headers.get("X-Request-Id")
         if response.status_code == 200:
+            self._openai_status = self._openai_status.model_copy(update={"authentication": "verified"})
             try:
                 payload = response.json()
             except ValueError as exc:
@@ -608,6 +646,7 @@ class AssistantService:
 
         body = {
             "model": model,
+            "store": False,
             "instructions": system_instructions,
             "input": [
                 {"role": "user", "content": json.dumps(minimized_context)},
@@ -865,6 +904,7 @@ class AssistantService:
                 req.question,
                 request_id=request_id,
             )
+            self._record_openai_result(ai_result, failure_reason)
             if ai_result is not None:
                 return ai_result
             return self._deterministic_answer(

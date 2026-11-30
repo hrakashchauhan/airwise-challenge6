@@ -186,7 +186,12 @@ async def post_assistant_explain(
 @router.get("/source-status", response_model=SourceStatusResponse, operation_id="getSourceStatus")
 async def get_source_status(request: Request) -> SourceStatusResponse:
     air_service = request.app.state.air_service
-    return air_service.get_source_status()
+    assistant_status = request.app.state.assistant_service.source_status()
+    sources = air_service.get_source_status().sources
+    return SourceStatusResponse(sources=[
+        assistant_status if item.provider == assistant_status.provider else item
+        for item in sources
+    ])
 
 
 # ---------------------------------------------------------------------------

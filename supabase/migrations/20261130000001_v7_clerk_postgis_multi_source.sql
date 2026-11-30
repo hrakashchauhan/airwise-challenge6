@@ -7,7 +7,8 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA extensions;
 
 -- 1. Hardened updated_at trigger helper (immutable empty search_path)
 CREATE OR REPLACE FUNCTION public.v7_set_updated_at()

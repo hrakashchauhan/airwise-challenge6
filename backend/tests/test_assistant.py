@@ -127,6 +127,7 @@ def test_openai_proxy_strips_location_and_rejects_unknown_citations() -> None:
         http_transport=httpx.MockTransport(valid_openai_handler),
     )
     with TestClient(app) as client:
+        before = client.get("/api/v1/source-status").json()["sources"]
         resp = client.post(
             "/api/v1/assistant/message",
             json={
@@ -137,15 +138,26 @@ def test_openai_proxy_strips_location_and_rejects_unknown_citations() -> None:
                 "budget_preference": "no_cost",
             },
         )
+        after = client.get("/api/v1/source-status").json()["sources"]
 
     assert resp.status_code == 200
     data = resp.json()
     assert data["ai_enabled"] is True
     assert data["evidence_ids"] == ["E003", "E011"]
+    initial_ai = next(item for item in before if item["provider"] == "openai_responses")
+    verified_ai = next(item for item in after if item["provider"] == "openai_responses")
+    assert (initial_ai["status"], initial_ai["authentication"], initial_ai["outcome"]) == (
+        "loading", "unverified", "pending",
+    )
+    assert (verified_ai["status"], verified_ai["authentication"], verified_ai["outcome"]) == (
+        "available", "verified", "data",
+    )
+    assert verified_ai["last_success_at"]
 
     # Verify strict data minimisation: NO coordinates, NO display_name, NO persona, NO budget sent to OpenAI
     assert len(captured_bodies) == 1
     sent = captured_bodies[0]
+    assert json.loads(sent)["store"] is False
     assert "28.6139" not in sent
     assert "77.2090" not in sent
     assert "Delhi" not in sent

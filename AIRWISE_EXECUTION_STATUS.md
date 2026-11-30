@@ -46,7 +46,7 @@
    - `POST /api/v1/webhooks/clerk` verifying Svix `v1,<b64>` HMAC-SHA256 + `+/-300s` replay guard and idempotent event handling.
    - `GET`/`POST`/`DELETE /api/v1/me/saved-places` and `DELETE /api/v1/me`.
    - Browser pins remain local. Signed-in account places are requested separately, clear before a user change can expose a prior list, and remain conditional on the provisioned authenticated database/RLS path.
-6. **OpenAPI Contract & Staged PostGIS/Clerk-RLS Migration** ([openapi.yaml](contracts/openapi.yaml), [20261130000001_v7_clerk_postgis_multi_source.sql](supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.sql), [20261130000001_v7_clerk_postgis_multi_source.rollback.sql](supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.rollback.sql))
+6. **OpenAPI Contract & Staged PostGIS/Clerk-RLS Migration** ([openapi.yaml](contracts/openapi.yaml), [20261130000001_v7_clerk_postgis_multi_source.sql](supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.sql), [20261130000001_v7_clerk_postgis_multi_source.rollback.sql](supabase/rollbacks/20261130000001_v7_clerk_postgis_multi_source.rollback.sql))
    - Synchronized OpenAPI spec (38 paths / 48 operations).
    - Staged PostGIS + GiST + `(select auth.jwt() ->> 'sub')` TEXT RLS policies and paired rollback script.
 

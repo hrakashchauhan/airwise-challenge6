@@ -44,6 +44,12 @@ TimeOfDay = Literal["morning", "midday", "evening", "night"]
 EffortLevel = Literal["low", "medium", "high"]
 ActionPriority = Literal["high", "medium", "low"]
 SourceHealthStatus = Literal["available", "stale", "disabled", "unavailable", "loading", "demo"]
+SourceConfiguration = Literal["configured", "missing", "disabled", "unsupported"]
+SourceAuthentication = Literal["not_required", "unverified", "verified", "rejected", "missing"]
+SourceOutcome = Literal[
+    "pending", "data", "empty", "stale_cache", "timeout", "rate_limited",
+    "network_error", "provider_error", "disabled",
+]
 HealthDependencyStatus = Literal["healthy", "degraded", "unavailable", "not_configured", "loading"]
 ActionStatus = Literal["saved", "started", "completed", "not_feasible", "dismissed"]
 ActionReasonCode = Literal["time", "cost", "access", "work_constraint", "not_relevant", "other"]
@@ -306,6 +312,9 @@ class SourceStatusItem(BaseModel):
     status: SourceHealthStatus
     last_success_at: datetime | None = None
     note: str | None = None
+    configuration: SourceConfiguration | None = None
+    authentication: SourceAuthentication | None = None
+    outcome: SourceOutcome | None = None
 
     @field_serializer("last_success_at")
     def serialize_last_success_at(self, dt: datetime | None) -> str | None:

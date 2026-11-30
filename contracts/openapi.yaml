@@ -3709,6 +3709,42 @@ components:
           - type: string
           - type: 'null'
           title: Note
+        configuration:
+          anyOf:
+          - type: string
+            enum:
+            - configured
+            - missing
+            - disabled
+            - unsupported
+          - type: 'null'
+          title: Configuration
+        authentication:
+          anyOf:
+          - type: string
+            enum:
+            - not_required
+            - unverified
+            - verified
+            - rejected
+            - missing
+          - type: 'null'
+          title: Authentication
+        outcome:
+          anyOf:
+          - type: string
+            enum:
+            - pending
+            - data
+            - empty
+            - stale_cache
+            - timeout
+            - rate_limited
+            - network_error
+            - provider_error
+            - disabled
+          - type: 'null'
+          title: Outcome
       additionalProperties: false
       type: object
       required:

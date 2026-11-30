@@ -155,12 +155,25 @@ def test_saved_places_and_account_delete_with_clerk_text_sub() -> None:
         clerk_jwks_url=f"{issuer}/.well-known/jwks.json",
         supabase_url="https://example.supabase.co",
         supabase_publishable_key="sb_publishable_test",
+        supabase_service_role_key="test-supabase-admin-key",
+        clerk_secret_key="test-clerk-admin-key",
     )
 
     saved_db: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if request.url.host == "api.clerk.com" and request.method == "DELETE":
+            assert path == "/v1/users/user_2clerkTenantA"
+            return httpx.Response(204)
+        if path == "/rest/v1/app_profiles" and request.method == "POST":
+            data = json.loads(request.content)
+            assert data["user_id"] == "user_2clerkTenantA"
+            assert "id" not in data
+            return httpx.Response(201, json=[data])
+        if path == "/rest/v1/clerk_air_check_history" and request.method == "GET":
+            assert request.url.params["user_id"] == "eq.user_2clerkTenantA"
+            return httpx.Response(200, json=[])
         if path.endswith("/rest/v1/saved_places"):
             if request.method == "GET":
                 return httpx.Response(200, json=saved_db)
@@ -192,6 +205,11 @@ def test_saved_places_and_account_delete_with_clerk_text_sub() -> None:
 
     with TestClient(app) as client:
         auth_headers = {"Authorization": f"Bearer {token}"}
+        profile = client.post("/api/v1/me/profile", headers=auth_headers, json={"display_name": "Test"})
+        assert profile.status_code == 201
+        assert profile.json()["user_id"] == "user_2clerkTenantA"
+        history = client.get("/api/v1/me/air-checks", headers=auth_headers)
+        assert history.status_code == 200
         created = client.post(
             "/api/v1/me/saved-places",
             headers=auth_headers,
@@ -212,12 +230,14 @@ def test_saved_places_and_account_delete_with_clerk_text_sub() -> None:
         assert acct_del.status_code == 200
         assert acct_del.json()["deleted"] is True
         assert "saved_places" in acct_del.json()["deleted_tables"]
+        assert "clerk_air_check_history" in acct_del.json()["deleted_tables"]
+        assert acct_del.json()["clerk_deleted"] is True
 
 
 def test_staged_v7_sql_migration_uses_postgis_text_sub_rls_and_has_rollback() -> None:
     mig_dir = Path(__file__).resolve().parents[2] / "supabase" / "migrations"
     up_sql = (mig_dir / "20261130000001_v7_clerk_postgis_multi_source.sql").read_text(encoding="utf-8")
-    rb_sql = (mig_dir / "20261130000001_v7_clerk_postgis_multi_source.rollback.sql").read_text(encoding="utf-8")
+    rb_sql = (mig_dir.parent / "rollbacks" / "20261130000001_v7_clerk_postgis_multi_source.rollback.sql").read_text(encoding="utf-8")
 
     assert "CREATE EXTENSION IF NOT EXISTS postgis" in up_sql
     assert "user_id TEXT" in up_sql

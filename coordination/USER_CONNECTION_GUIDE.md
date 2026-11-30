@@ -2,6 +2,26 @@
 
 Follow these steps **in order**. Never paste secrets, passwords, or API keys into chat or commit them to Git.
 
+## Restore the existing Render services
+
+Use the services already linked to this repository: [`airwise-api`](https://airwise-api-ixcr.onrender.com/api/v1/health) and [`airwise-web`](https://airwise-web.onrender.com). In the [Render Dashboard](https://dashboard.render.com/), open each service's **Environment** page. An existing Blueprint sync ignores variables marked `sync: false`, so it cannot recover a missing value by itself.
+
+| Service | Environment variables | Value source |
+| --- | --- | --- |
+| `airwise-api` | `OPENAQ_API_KEY`, `DATA_GOV_IN_API_KEY`, `NASA_FIRMS_MAP_KEY` | The matching authorized server credentials. |
+| `airwise-api` | `DATA_GOV_IN_RESOURCE_ID`, `NASA_FIRMS_SOURCE` | The CPCB resource and allowlisted FIRMS product in the Blueprint. Verify the CPCB key can access the specified resource. |
+| `airwise-api` | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | The Supabase project URL and public Data API key. |
+| `airwise-api` | `CLERK_ISSUER_URL`, `CLERK_JWKS_URL`, `CLERK_AUTHORIZED_PARTIES` | The same Clerk instance as the frontend, with `https://airwise-web.onrender.com` as the frontend origin. |
+| `airwise-api` | `SUPABASE_SERVICE_ROLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SIGNING_SECRET` | Dashboard values for server account deletion and webhook processing. |
+| `airwise-web` | `VITE_CLERK_PUBLISHABLE_KEY`, `VITE_SUPABASE_PUBLISHABLE_KEY` | Public Clerk and Supabase keys. Supabase is the legacy sign-in fallback. |
+| `airwise-web` | `VITE_API_BASE_URL`, `VITE_SUPABASE_URL` | The backend service URL and Supabase project URL. |
+
+Save and deploy the backend environment changes. Rebuild and deploy the static site after changing any `VITE_*` value. Configure Clerk third-party trust in the existing Supabase project and set `role: authenticated` on Clerk session tokens. Check the linked migration history and the PostGIS extension schema, then apply pending migrations in order through `20261130000002_clerk_account_persistence.sql`. Keep `IMD_API_TOKEN` unused until an approved IMD connector is implemented. If OpenAI explanations are separately authorized, configure `OPENAI_API_KEY`, `OPENAI_MODEL`, and `OPENAI_CHAT_ENABLED=true` on `airwise-api`.
+
+After deployment, use [health](https://airwise-api-ixcr.onrender.com/api/v1/health) to verify the API process. Open Today and Explore, select Delhi, submit a place search, and inspect the map and FIRMS layer. Check [source status](https://airwise-api-ixcr.onrender.com/api/v1/source-status) again after these requests. A verified empty result means the source responded successfully for that request. A timeout or missing credential has its own status and does not establish coverage. Sign in with two authorized test accounts to verify Saved Places visibility, reload persistence, and account isolation. Inspect Render logs using request IDs.
+
+The steps below also cover initial setup for a separate instance.
+
 ---
 
 ## Step 1. GitHub CLI Authentication (Completed / Verify)

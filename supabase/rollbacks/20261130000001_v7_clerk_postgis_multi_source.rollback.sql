@@ -1,6 +1,7 @@
 -- ============================================================================
 -- AIRWISE v7 Rollback Script for 20261130000001_v7_clerk_postgis_multi_source.sql
 -- Removes ONLY v7 objects while preserving baseline 001 tables cleanly.
+-- Manual rollback only. Review dependent migrations and back up account data first.
 -- ============================================================================
 
 BEGIN;
