@@ -19,8 +19,12 @@ from tests.conftest import make_open_meteo_payload, make_test_settings
 CURRENT_OPENAQ_TIMESTAMP = datetime.now(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _make_full_v7_transport() -> httpx.MockTransport:
-    cams = make_open_meteo_payload(hours=24, pm25_value=74.0, pm10_value=122.0)
+def _make_full_v7_transport(
+    *,
+    cams_pm25: float = 74.0,
+    station_pm25: float = 98.5,
+) -> httpx.MockTransport:
+    cams = make_open_meteo_payload(hours=24, pm25_value=cams_pm25, pm10_value=122.0)
     cpcb_records = {
         "records": [
             {
@@ -84,9 +88,9 @@ def _make_full_v7_transport() -> httpx.MockTransport:
             if path == "/v3/locations/555":
                 return httpx.Response(200, json=openaq_locs)
             if path == "/v3/locations/555/latest":
-                return httpx.Response(200, json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": CURRENT_OPENAQ_TIMESTAMP}}]})
+                return httpx.Response(200, json={"results": [{"sensorsId": 777, "value": station_pm25, "datetime": {"utc": CURRENT_OPENAQ_TIMESTAMP}}]})
             if path == "/v3/sensors/777/hours":
-                return httpx.Response(200, json={"results": [{"value": 98.5, "parameter": {"name": "pm25", "units": "µg/m³"}, "period": {"datetimeTo": {"utc": CURRENT_OPENAQ_TIMESTAMP}}}]})
+                return httpx.Response(200, json={"results": [{"value": station_pm25, "parameter": {"name": "pm25", "units": "µg/m³"}, "period": {"datetimeTo": {"utc": CURRENT_OPENAQ_TIMESTAMP}}}]})
         if "firms.modaps.eosdis.nasa.gov" in host:
             return httpx.Response(200, text=firms)
         return httpx.Response(404, json={"error": "unmocked"})
@@ -202,8 +206,72 @@ def test_summary_uses_nearest_verified_observation_when_cams_is_disabled() -> No
     assert forecast.status_code == 503
 
 
+def test_fresh_station_observation_takes_precedence_over_lower_cams_forecast() -> None:
+    settings = make_test_settings(
+        app_env="production",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=True,
+        airwise_enable_openaq=True,
+        openaq_api_key="test-oaq",
+        geocoder_provider="local_index",
+    )
+    app = create_app(
+        settings,
+        http_transport=_make_full_v7_transport(cams_pm25=47.5, station_pm25=107.6),
+    )
+
+    with TestClient(app) as client:
+        summary_response = client.get(
+            "/api/v1/air/summary",
+            params={"latitude": 28.6139, "longitude": 77.2090},
+        )
+        summary = summary_response.json()
+        forecast_response = client.get(
+            "/api/v1/air/forecast",
+            params={"latitude": 28.6139, "longitude": 77.2090, "hours": 6},
+        )
+        plan_response = client.post(
+            "/api/v1/plan",
+            json={
+                "persona": "resident",
+                "budget_preference": "no_cost",
+                "routine": ["exercise"],
+                "air_record_type": summary["record_type"],
+                "quality_status": summary["quality_status"],
+                "source_name": summary["source"]["source_name"],
+                "pollutants": summary["pollutants"],
+            },
+        )
+
+    assert summary_response.status_code == 200
+    assert summary["record_type"] == "observation"
+    assert summary["source"]["provider"] == "openaq_v3"
+    assert summary["source"]["data_kind"] == "station_observation"
+    assert summary["pollutants"][0]["value"] == 107.6
+    assert any("CAMS" in item and "47.5" in item and "107.6" in item for item in summary["limitations"])
+    assert any("not directly comparable" in item.lower() for item in summary["limitations"])
+    conflict = next(item for item in summary["limitations"] if "Source conflict" in item)
+    assert "latest_reported" in conflict
+    assert "1h_model_step" in conflict
+    assert "station-specific" in " ".join(summary["limitations"])
+
+    assert forecast_response.status_code == 200
+    forecast_pm25 = next(item for item in forecast_response.json()["points"][0]["pollutants"] if item["pollutant"] == "pm2_5")
+    assert forecast_pm25["value"] == 47.5
+
+    assert plan_response.status_code == 200
+    exercise_action = next(
+        action
+        for action in plan_response.json()["actions"]
+        if action["id"] == "ACT_OUTDOOR_EXERCISE_MODIFICATION"
+    )
+    assert exercise_action["priority"] == "high"
+    assert "107.6" in exercise_action["relevant_pollutant_or_condition"]
+
+
 def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None:
     """A slow official-feed page must not delay an independently verified monitor."""
+    observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     openaq_location = {
         "id": 555,
         "name": "Prompt OpenAQ station",
@@ -212,7 +280,7 @@ def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None
         "coordinates": {"latitude": 28.5975, "longitude": 77.1879},
         "provider": {"name": "AirNow"},
         "isMonitor": True,
-        "datetimeLast": {"utc": "2026-11-30T00:00:00Z"},
+        "datetimeLast": {"utc": observed_at},
         "sensors": [{"id": 777, "parameter": {"name": "pm25", "units": "µg/m3"}}],
     }
 
@@ -229,7 +297,7 @@ def test_summary_does_not_wait_for_slow_cpcb_when_openaq_has_a_reading() -> None
             if request.url.path == "/v3/locations/555/latest":
                 return httpx.Response(
                     200,
-                    json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": "2026-11-30T00:00:00Z"}}]},
+                    json={"results": [{"sensorsId": 777, "value": 98.5, "datetime": {"utc": observed_at}}]},
                 )
         return httpx.Response(404, json={"error": "unmocked"})
 
@@ -306,12 +374,20 @@ def test_stale_openaq_sensor_is_excluded_from_current_but_labeled_on_map() -> No
             "/api/v1/air-quality/current",
             params={"latitude": 23.03457, "longitude": 72.53288},
         )
+        summary = client.get(
+            "/api/v1/air/summary",
+            params={"latitude": 23.03457, "longitude": 72.53288},
+        )
         mapped = client.get(
             "/api/v1/map/stations",
             params={"bbox": "72.4,22.9,72.7,23.2", "zoom": 11, "provider": "openaq_v3"},
         )
 
     assert current.status_code == 200
+    assert summary.status_code == 200
+    assert summary.json()["record_type"] == "observation"
+    assert summary.json()["pollutants"][0]["value"] == 24.5
+    assert all(p["value"] != 180.0 for p in summary.json()["pollutants"])
     current_station = current.json()["ground_observations"][0]
     assert current_station["pollutants"] == [
         {
