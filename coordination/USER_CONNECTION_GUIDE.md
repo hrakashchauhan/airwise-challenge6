@@ -21,8 +21,9 @@ Save and deploy the backend environment changes. Rebuild and deploy the static s
 1. `supabase/migrations/20261129000001_identity_history_schema.sql` (legacy Supabase Auth history tables and policies).
 2. `supabase/migrations/20261130000001_v7_clerk_postgis_multi_source.sql` (PostGIS, Clerk text identity, and per-user saved places).
 3. `supabase/migrations/20261130000002_clerk_account_persistence.sql` (Clerk-owned history, quota, and account persistence).
+4. `supabase/migrations/20261130144519_revoke_unneeded_exec_on_auth_trigger.sql` (revoke direct RPC execution of the auth-user bootstrap trigger helper from `anon` and `authenticated`; applied to the linked production project).
 
-Do not skip the PostGIS/Clerk migration or run a database reset. Keep `IMD_API_TOKEN` unused until an approved IMD adapter exists. OpenAI explanations remain disabled unless explicitly provisioned with `OPENAI_API_KEY`, `OPENAI_MODEL`, and `OPENAI_CHAT_ENABLED=true` on `airwise-api`.
+Do not skip the PostGIS/Clerk migration or run a database reset. The linked project currently records the v7/PostGIS and Clerk-persistence migrations plus the trigger-function privilege hardening; the legacy identity-history tables exist with RLS enabled, but the baseline migration version is absent from remote migration history. Reconcile that ledger state before attempting to mark or reapply the baseline; do not replay it blindly. Keep `IMD_API_TOKEN` unused until an approved IMD adapter exists. OpenAI explanations remain disabled unless explicitly provisioned with `OPENAI_API_KEY`, `OPENAI_MODEL`, and `OPENAI_CHAT_ENABLED=true` on `airwise-api`.
 
 After deployment, use [health](https://airwise-api-ixcr.onrender.com/api/v1/health) to verify the API process. Open Today and Explore, select Delhi, submit a place search, and inspect the map and FIRMS layer. Check [source status](https://airwise-api-ixcr.onrender.com/api/v1/source-status) again after these requests. A verified empty result means the source responded successfully for that request. A timeout or missing credential has its own status and does not establish coverage. Sign in with two authorized test accounts to verify Saved Places visibility, reload persistence, and account isolation. Inspect Render logs using request IDs.
 
@@ -71,7 +72,7 @@ The steps below also cover initial setup for a separate instance.
 - **Dashboard URL:** `https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/sql/new`
 - **Pre-check:** Inspect **Table Editor** and migration history first. The baseline history tables may already exist; never rerun a migration that the project records as applied.
 - **Apply only pending files, in order:** `20261129000001_identity_history_schema.sql`, `20261130000001_v7_clerk_postgis_multi_source.sql`, then `20261130000002_clerk_account_persistence.sql`.
-- **Success check:** All three versions appear in remote migration history; Clerk tables and `saved_places` exist, PostGIS is in the `extensions` schema, and each user-owned table has RLS enabled.
+- **Success check:** The intended migration versions appear in remote migration history; Clerk tables and `saved_places` exist, PostGIS is in the `extensions` schema, and each user-owned table has RLS enabled. Confirm the legacy baseline ledger entry is reconciled before claiming migration-history parity.
 - **If a migration fails:** Stop, retain the SQL error text (without credentials), inspect what committed, and do **not** run `db reset` or replay a migration blindly.
 
 ## Step 6. Supabase Custom SMTP Setup (For Public Registration)
