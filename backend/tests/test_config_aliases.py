@@ -8,7 +8,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from app.adapters.base import AdapterHealth
-from app.adapters.provider_registry import build_source_status_items
+from app.adapters.provider_registry import build_source_status_items, openai_initial_source_status
 from app.config import Settings
 
 
@@ -99,6 +99,22 @@ def test_paid_ai_remains_disabled_until_explicitly_enabled() -> None:
         openai_chat_enabled=True,
     )
     assert explicitly_enabled.is_openai_configured()
+
+
+def test_openai_flag_without_server_key_remains_unconfigured() -> None:
+    settings = Settings(
+        _env_file=None,
+        openai_api_key=None,
+        openai_model="gpt-5.4-mini",
+        openai_chat_enabled=True,
+    )
+
+    status = openai_initial_source_status(settings)
+
+    assert not settings.is_openai_configured()
+    assert status.status == "disabled"
+    assert status.configuration == "missing"
+    assert status.authentication == "missing"
 
 
 def test_settings_repr_redacts_secret_fields() -> None:

@@ -58,20 +58,20 @@ flowchart LR
 - Rules rank actions from supported pollutants plus the selected persona, routine, goals, time and budget. Ranking is deterministic; unknown evidence IDs are rejected. Each action includes its rationale, timing, effort, cost band, priority, evidence IDs, relevant condition, source basis and limitations.
 - AIRWISE distinguishes **personal exposure-reduction choices** from **source/emissions-reduction choices**. Feasible examples include avoiding waste burning or unnecessary idling, considering transit/carpooling when practical, and lower-smoke cooking practices. These are behavior options, not measured reductions; no numeric CO₂e, PM or health benefit is claimed.
 - Indoor-air guidance considers outdoor evidence alongside cooking/combustion, visible smoke and ventilation constraints. It does not blindly advise everyone to open or close windows.
-- Runtime AI is optional and disabled in the deployed configuration observed below. Deterministic rules—not an LLM—select actions. AI-assisted development is not product runtime AI.
+- Runtime AI is optional and limited to grounded explanations; deterministic rules—not an LLM—select actions. The Render Blueprint enables the Responses API with `gpt-5.4-mini`, but it remains unavailable until the private backend `OPENAI_API_KEY` is configured and a request succeeds. AI-assisted development is not product runtime AI.
 
 ## How it works
 
 ## Six-criterion evidence matrix
 
-Observed **30 November 2026** on Windows 11 / Python 3.12 / Node 24.19.0, commit `6f4a79b`. Local tests and GitHub Actions passed for this commit. These are engineering checks, not a scored evaluation.
+Observed **30 November 2026** on Windows 11 / Python 3.12 / Node 24.19.0. Local tests were rerun after the OpenAI configuration guard; GitHub Actions is pending for these changes. These are engineering checks, not a scored evaluation.
 
 | Criterion | Implementation evidence | Verification and observed result |
 |---|---|---|
-| Code Quality | [Typed API schemas](backend/app/schemas/api.py), [provider boundaries](backend/app/adapters/), [decision engine](backend/app/services/recommendation_engine.py) | Backend tests **89 passed**; frontend tests **54 passed**; TypeScript check and production build passed. |
+| Code Quality | [Typed API schemas](backend/app/schemas/api.py), [provider boundaries](backend/app/adapters/), [decision engine](backend/app/services/recommendation_engine.py) | Backend tests **90 passed**; frontend tests **54 passed**; TypeScript check and production build passed on the code commit. |
 | Security | [JWT validation](backend/app/security/auth.py), [user-scoped store](backend/app/services/supabase_store.py), migrations in `supabase/migrations/` | Auth/ownership tests pass and Google button defaults off. **Live two-account RLS, migration-history and provider configuration checks remain blocked/unverified.** |
 | Efficiency | [Bounded caches/timeouts](backend/app/adapters/base.py), [provider fanout](backend/app/services/air_service.py) | Full backend suite includes timeout/cache/concurrency regressions; frontend build passes. No production latency or load benchmark is claimed. |
-| Testing | `backend/tests/`, [frontend journeys](frontend/src/ui/App.test.tsx), [auth tests](frontend/src/ui/AccountAuth.test.tsx) | `pytest backend/tests -c backend/pyproject.toml -q`: **89 passed**; `npm test`: **54 passed**; `npm run typecheck` and `npm run build`: passed. |
+| Testing | `backend/tests/`, [frontend journeys](frontend/src/ui/App.test.tsx), [auth tests](frontend/src/ui/AccountAuth.test.tsx) | `pytest backend/tests -c backend/pyproject.toml -q`: **90 passed**; `npm test`: **54 passed**; `npm run typecheck` and `npm run build`: passed on the code commit. |
 | Accessibility | [app navigation](frontend/src/app/AppShell.tsx), [trends chart/table](frontend/src/components/TimeSeriesChart.tsx), [journey tests](frontend/src/ui/App.test.tsx) | Keyboard navigation, status announcements and table alternatives have component coverage. **No formal WCAG conformance or full viewport audit is claimed.** |
 | Problem Statement Alignment | [source precedence](backend/app/services/air_service.py), [persona/budget rules](backend/app/services/recommendation_engine.py), [Daily Plan](frontend/src/pages/PlanPage.tsx) | Conflict, missing-data, persona and budget regressions pass; live Delhi probes verified five providers operational, CPCB degraded and IMD/OpenAI disabled. |
 
@@ -109,7 +109,7 @@ Provider state is process-local and can change after a cold start, a rate limit 
 | NASA FIRMS — satellite thermal detections | **Available; empty result** after an explicit Delhi-area request (0 detections returned). This does not establish that no fires or pollution exist, and does not imply causality. | `AIRWISE_ENABLE_FIRMS_FIRE`, `NASA_FIRMS_MAP_KEY`, `NASA_FIRMS_SOURCE` |
 | Nominatim — submitted place search/reverse lookup | **Available** in the warm probe; subject to the public service usage policy and required OpenStreetMap attribution. | `GEOCODER_PROVIDER`, `GEOCODER_BASE_URL`, `GEOCODER_USER_AGENT` |
 | IMD weather | **Disabled / unsupported** in this deployment; no active approved adapter is claimed. | `AIRWISE_ENABLE_IMD_WEATHER`, `IMD_API_TOKEN` |
-| OpenAI Responses — optional explanation only | **Disabled**; deterministic explanations remain available. | `OPENAI_CHAT_ENABLED`, `OPENAI_API_KEY`, `OPENAI_MODEL` |
+| OpenAI Responses — optional grounded explanation only | **Disabled pending the private API key**; Render is configured for `gpt-5.4-mini`. Deterministic explanations remain available until the key is present and a request succeeds. | `OPENAI_CHAT_ENABLED`, `OPENAI_API_KEY`, `OPENAI_MODEL` |
 
 After one bounded live request per applicable endpoint, the latest observed source counts were **5 operational, 1 degraded and 2 disabled**: OpenAQ, CAMS, Open-Meteo weather, NASA FIRMS (valid empty response) and Nominatim operational; CPCB connection failure; IMD and OpenAI disabled. API health was `ok/ready`. Check [`GET /api/v1/source-status`](https://airwise-api-ixcr.onrender.com/api/v1/source-status) for current sanitized process state. These states can reset or change after a cold start. Never treat a configured key as proof that a provider authenticated or returned usable data.
 
@@ -121,6 +121,7 @@ After one bounded live request per applicable endpoint, the latest observed sour
 - [India data.gov.in CPCB dataset catalogue](https://www.data.gov.in/resource/real-time-air-quality-index-various-locations)
 - [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/)
 - [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) and [OpenStreetMap attribution](https://www.openstreetmap.org/copyright)
+- [OpenAI GPT-5.4 mini model and Responses API support](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
 
 ## Assumptions, limitations and future work
 
@@ -181,7 +182,7 @@ npm test
 npm run build
 ```
 
-GitHub Actions uses Python 3.12 and Node 22 and runs backend tests/OpenAPI parity, frontend install/typecheck/tests/build, frontend bundle scanning and `ops/check_submission_size.py`. On the 30 November 2026 integration run, the backend suite passed **89 tests**, the frontend suite passed **54 tests**, TypeScript checking passed and the production build passed. The build has a non-blocking warning for the lazy MapLibre chunk; do not treat a successful build as a bundle-performance benchmark.
+GitHub Actions uses Python 3.12 and Node 22 and runs backend tests/OpenAPI parity, frontend install/typecheck/tests/build, frontend bundle scanning and `ops/check_submission_size.py`. The latest local rerun after the OpenAI configuration guard passed **90 backend tests**; the prior code commit passed **54 frontend tests**, TypeScript checking and production build. The build has a non-blocking warning for the lazy MapLibre chunk; do not treat a successful build as a bundle-performance benchmark.
 
 Tests use controlled fixtures/mocks and are not live-provider proof. Live probes use only documented public endpoints and authorized existing configuration, one small request at a time; avoid repeated polling or load tests. A proper persistence release check requires two authorized test accounts: create a record as A, attempt list/read/update/delete as B, verify anonymous denial, then verify refresh/logout/account-switch behavior. Static or mocked tests do not establish live RLS isolation.
 
@@ -200,4 +201,4 @@ The [Render Blueprint](render.yaml) declares two existing services: `airwise-api
 
 Provider terms and attribution apply independently of hosting tier. The app identifies the source and data kind, links to provider documentation, and keeps station observations, forecasts, weather and FIRMS detections separate. For managed environment setup see [coordination/USER_CONNECTION_GUIDE.md](coordination/USER_CONNECTION_GUIDE.md).
 
-The deployment reports 5/8 listed external providers operational in the latest bounded probe. **8/8 is not currently achievable without external changes:** CPCB's data.gov.in connection is timing out; there is no approved/implemented IMD adapter or token; and OpenAI runtime is intentionally disabled with no configured key/model. Do not mark an unverified provider operational. Separately, the repository is public and the GitHub-reported size is below 10 MB, but the current remote has both `main` and `agent/backend-core-api`; the Build 2036 acceptance matrix requires exactly one remote branch and new-repository/reuse eligibility has not been confirmed. No branch was deleted or history rewritten. Therefore competition eligibility is **not certified**; obtain organizer confirmation before creating or exporting a submission repository. No portal submission has been made.
+The deployment reports 5/8 listed external providers operational in the latest bounded probe. **8/8 is not currently achievable without external changes:** CPCB's data.gov.in connection is timing out; there is no approved/implemented IMD adapter or token; and OpenAI needs its private API key entered in the Render `airwise-api` environment before the configured model can run. Set `OPENAI_API_KEY` as a secret in Render; do not paste it into chat, commit it, or put it in a `VITE_*` variable. The assistant forwards the user's question and minimized air/evidence context to OpenAI with response storage disabled, so use only with the user's authorization and account billing enabled. Separately, the repository is public and the GitHub-reported size is below 10 MB, but the current remote has both `main` and `agent/backend-core-api`; the Build 2036 acceptance matrix requires exactly one remote branch and new-repository/reuse eligibility has not been confirmed. No branch was deleted or history rewritten. Therefore competition eligibility is **not certified**; obtain organizer confirmation before creating or exporting a submission repository. No portal submission has been made.

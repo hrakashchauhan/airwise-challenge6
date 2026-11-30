@@ -59,9 +59,9 @@ services:
       - key: OPENAI_MAX_OUTPUT_TOKENS
         value: "600"
       - key: OPENAI_CHAT_ENABLED
-        sync: false
+        value: "true"
       - key: OPENAI_MODEL
-        sync: false
+        value: gpt-5.4-mini
       - key: OPENAI_API_KEY
         sync: false
       - key: LOG_LEVEL
