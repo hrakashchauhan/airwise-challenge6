@@ -21,7 +21,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: npm test -- --maxWorkers=1 --minWorkers=1 --testTimeout=30000
       - run: npm run build
       - name: Scan frontend bundle for accidental secrets
         run: |

@@ -99,7 +99,9 @@ export function PlanPage() {
     saveCurrentDailyPlan,
   } = useAir();
 
-  const isUnavailable = summary.record_type === 'unknown' || summary.quality_status === 'unavailable';
+  const planHasAirData = ['observation', 'forecast', 'model_estimate'].includes(plan.record_type);
+  const isUnavailable =
+    (summary.record_type === 'unknown' || summary.quality_status === 'unavailable') && !planHasAirData;
 
   const toggleIndoorKey = (key: keyof IndoorContextState) => {
     setIndoor({ ...indoor, [key]: !indoor[key] });
@@ -235,9 +237,11 @@ export function PlanPage() {
             <span className="eyebrow">RECOMMENDED STEPS</span>
             <h2 id="recommended-steps-heading">2. Evidence-backed actions</h2>
             <p>
-              {isUnavailable
-                ? 'Showing general preparedness guidance because no current local environmental reading is available.'
-                : 'Each card lists its timing, effort, cost band, limitations, and primary-source citations.'}
+              {plan.record_type === 'forecast'
+                ? 'Precautions use the backend’s next-24-hour CAMS forecast and show the predicted higher-exposure window. It is a regional model, not an official CPCB AQI.'
+                : isUnavailable
+                  ? 'Showing general preparedness guidance because no verified current reading or forecast is available.'
+                  : 'Each card lists its timing, effort, cost band, limitations, and primary-source citations.'}
             </p>
           </div>
 

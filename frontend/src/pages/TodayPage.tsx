@@ -360,12 +360,14 @@ export function TodayPage() {
                 <span className="eyebrow">YOUR DAY, UNDERSTOOD</span>
                 <h2 id="next-actions-heading">{t.todayNextActionsHeading}</h2>
                 <p>
-                  {summaryUnavailable
-                    ? 'General preparedness steps—not triggered by a current local environmental measurement.'
-                    : `Selected deterministically (${plan.rule_version}) for your ${persona.replaceAll(
-                        '_',
-                        ' ',
-                      )} routine and ${budget.replaceAll('_', ' ')} preference.`}
+                  {plan.record_type === 'forecast'
+                    ? 'Precautions include the backend’s next-24-hour CAMS forecast. Treat the predicted window as regional guidance and check local readings.'
+                    : summaryUnavailable
+                      ? 'General preparedness steps—not triggered by a current local environmental measurement.'
+                      : `Selected deterministically (${plan.rule_version}) for your ${persona.replaceAll(
+                          '_',
+                          ' ',
+                        )} routine and ${budget.replaceAll('_', ' ')} preference.`}
                 </p>
               </div>
               <RouteLink to="/plan" className="btn btn--sm btn--secondary">
@@ -432,6 +434,20 @@ export function TodayPage() {
                   ? 'No forecast series is available for this location. Model forecasts, when available, represent broad ~45 km regional grids rather than street-level readings.'
                   : 'No 24-hour forecast series was returned for this location.'}
               </p>
+            )}
+            {forecast && (
+              <div style={{ marginTop: 'var(--space-3)' }}>
+                {forecast.quality_status && forecast.quality_status !== 'valid' && (
+                  <p className="text-secondary" role="status" style={{ fontSize: 'var(--text-caption)' }}>
+                    Forecast quality: {forecast.quality_status}.
+                  </p>
+                )}
+                {forecast.limitations.length > 0 && (
+                  <p className="text-tertiary" style={{ fontSize: 'var(--text-caption)' }}>
+                    {forecast.limitations.join(' ')}
+                  </p>
+                )}
+              </div>
             )}
           </section>
         </div>

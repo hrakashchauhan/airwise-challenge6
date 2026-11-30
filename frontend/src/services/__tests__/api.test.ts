@@ -92,6 +92,8 @@ describe('API transport safety, cancellation & retry boundaries', () => {
       { goals: ['safe_commute'], timeOfDay: 'morning' },
     );
 
+    expect(body.latitude).toBe(25.59);
+    expect(body.longitude).toBe(85.13);
     expect(body.goals).toEqual(['safe_commute']);
     expect(body.time_of_day).toBe('morning');
   });

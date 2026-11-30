@@ -400,16 +400,35 @@ class OpenMeteoCamsAdapter:
         now_utc = datetime.now(timezone.utc)
         current_floor = now_utc - timedelta(hours=1)
         upcoming = [pt for pt in dataset.points if pt.valid_time >= current_floor]
-        selected = (upcoming or dataset.points)[:hours]
+        selected = upcoming[:hours]
+        selected_had_suspect_values = any(
+            pollutant.quality_note
+            and any(marker in pollutant.quality_note.lower() for marker in ("invalid", "unsupported"))
+            for point in selected
+            for pollutant in point.pollutants
+        )
+        valid_count = sum(1 for point in selected for pollutant in point.pollutants if pollutant.value is not None)
+        total_count = sum(len(point.pollutants) for point in selected)
+        if valid_count == 0:
+            quality_status: QualityStatus = "unavailable"
+        elif selected_had_suspect_values:
+            quality_status = "suspect"
+        elif valid_count < total_count:
+            quality_status = "partial"
+        else:
+            quality_status = "valid"
         extra = (
             "One or more invalid or negative upstream values were omitted (null)."
-            if dataset.had_suspect_values
-            else None
+            if selected_had_suspect_values
+            else ("Some model pollutant intervals were missing and are not treated as zero." if quality_status == "partial" else None)
         )
+        if not selected:
+            extra = "CAMS returned no current or upcoming model intervals; no historical value is presented as a future forecast."
         return ForecastResponse(
             record_type="forecast",
             source=dataset.source,
             retrieved_at=dataset.retrieved_at,
+            quality_status=quality_status,
             points=selected,
             limitations=_cams_limitations(extra),
         )

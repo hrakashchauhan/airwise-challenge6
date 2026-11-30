@@ -163,6 +163,7 @@ def test_openapi_contract_parity(demo_app) -> None:
         "HealthResponse",
         "SourceStatusItem",
         "SourceStatusResponse",
+        "ForecastResponse",
         "PlanRequest",
     ):
         assert (

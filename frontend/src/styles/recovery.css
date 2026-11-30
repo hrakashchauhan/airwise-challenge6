@@ -248,8 +248,9 @@
 .explore-secondary-tools > summary span { color: var(--color-text-tertiary); font-size: .74rem; font-weight: 450; text-align: right; }
 .explore-secondary-tools[open] > summary { border-bottom: 1px solid var(--color-divider); }
 .explore-secondary-tools > :not(summary) { padding-block: .65rem; }
-.location-search-form { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.location-search-form { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
 .location-search-form .field { min-width: 0; }
+.location-search-form > .btn { width: 100%; }
 .geocoder-results-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: .4rem .7rem; }
 .city-result-btn, .geocoder-result {
   width: 100%;

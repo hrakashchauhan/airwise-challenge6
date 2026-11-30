@@ -5,7 +5,7 @@ import math
 from datetime import date, datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 PollutantName = Literal["pm2_5", "pm10", "no2", "o3", "so2", "co"]
 AirRecordType = Literal["observation", "forecast", "model_estimate", "demo"]
@@ -201,6 +201,7 @@ class ForecastResponse(BaseModel):
     record_type: ForecastRecordType
     source: SourceMetadata
     retrieved_at: datetime
+    quality_status: QualityStatus = "valid"
     points: list[ForecastPoint]
     limitations: list[str]
 
@@ -235,6 +236,26 @@ class PlanRequest(BaseModel):
     goals: list[GoalType] = Field(default_factory=list)
     time_of_day: TimeOfDay | None = None
     location_label: str | None = Field(default=None, max_length=120)
+    # When supplied, the server retrieves the verified forecast for planning;
+    # the browser never submits forecast concentrations as trusted inputs.
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+
+    @field_validator("latitude")
+    @classmethod
+    def check_plan_latitude(cls, value: float | None) -> float | None:
+        return _validate_finite(value, min_val=-90.0, max_val=90.0)
+
+    @field_validator("longitude")
+    @classmethod
+    def check_plan_longitude(cls, value: float | None) -> float | None:
+        return _validate_finite(value, min_val=-180.0, max_val=180.0)
+
+    @model_validator(mode="after")
+    def require_coordinate_pair(self) -> "PlanRequest":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Both latitude and longitude are required to retrieve a forecast.")
+        return self
 
 
 class PlanAction(BaseModel):

@@ -618,6 +618,7 @@ class AirService:
         if is_stale:
             forecast = forecast.model_copy(
                 update={
+                    "quality_status": "stale",
                     "limitations": [
                         f"STALE CACHE WARNING: {fallback_reason} Original model retrieval time is preserved.",
                         *forecast.limitations,

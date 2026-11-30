@@ -8,11 +8,14 @@ Use the services already linked to this repository: [`airwise-api`](https://airw
 
 ### Latest production check — 2026-11-30
 
+- The production Supabase Auth settings endpoint returned `external.email=true` and `external.google=false`. The Google button calls Supabase OAuth, but Supabase rejects it with `Unsupported provider: provider is not enabled`. This is a provider configuration issue, not a Render API outage. Google OAuth Client ID/Secret are not in the repository or frontend environment; complete the Google provider steps below in the existing Supabase and Google Cloud projects.
 - The API health endpoint returns `200`, `status=ok`, and `readiness=ready`. The health response says Supabase and JWT verification are configured, but their connectivity is verified only on protected requests; this check was made in guest mode.
+- The deployed frontend bundle contains the Supabase project URL and publishable key, but no Clerk publishable key. The app can use its Supabase Auth fallback; Clerk primary sign-in is not active or verified. To use Clerk, get the publishable key for the same Clerk instance as the backend issuer, set `VITE_CLERK_PUBLISHABLE_KEY` in `airwise-web → Environment`, and rebuild the static site. The Blueprint already declares this manual variable.
 - OpenAQ v3 and CAMS forecast returned live data. NASA FIRMS authenticated and returned a valid empty result for the tested area; zero detections is not an authentication failure.
 - CPCB/data.gov.in is configured but currently reports `network_error`; it did not reject the credentials. A direct one-row request from the local environment also timed out after 25 seconds, so CPCB authentication is still unverified. Do not rotate the key just because of a timeout. If Render reports the adapter as `disabled`, verify `AIRWISE_ENABLE_LIVE_CPCB=true`, `DATA_GOV_IN_API_KEY`, and `DATA_GOV_IN_RESOURCE_ID` in `airwise-api → Environment`; if it remains `network_error`, check data.gov.in availability/network reachability first.
 - Open-Meteo weather context is enabled under the non-commercial setting but currently returns HTTP 429. No API key is missing; the source is rate-limited upstream. Repeated retries or changing the key will not fix the provider quota. For commercial use, provision a licensed endpoint before enabling this source.
-- Nominatim is configured with the live AIRWISE user-agent in Render. Its latest lookup failed upstream; preset-city and coarse local reverse-geocode fallbacks remain available. Local development now uses the same valid default user-agent.
+- Nominatim is configured with the live AIRWISE user-agent in Render, and live Kochi search and reverse-geocode requests both succeeded. Local development now uses the same valid default user-agent.
+- After exercising the live paths, source status showed 4 of 8 operational (OpenAQ, CAMS, NASA FIRMS, Nominatim), 2 degraded/unavailable (CPCB network error and Open-Meteo weather 429), and 2 intentionally disabled (IMD, OpenAI).
 - IMD stays disabled because this release has no approved IMD adapter. OpenAI explanations stay disabled; deterministic evidence-based explanations continue to work. Neither is required for guest air-quality summaries and planning.
 - The source-health panel reflects successful retrievals, not whether a key merely exists. Recheck it after using Explore and a place search.
 
@@ -93,11 +96,19 @@ The steps below also cover initial setup for a separate instance.
 
 ## Step 7. Supabase Auth Redirect Configuration
 - **Dashboard URL:** `https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/auth/url-configuration`
-- **Site URL:** `https://<your-airwise-web>.onrender.com`
-- **Redirect URLs (add both):**
-  - `http://localhost:5173`
-  - `https://<your-airwise-web>.onrender.com`
-- **Success check:** Email confirmation and password reset links redirect back to `airwise-web` cleanly without invalid-redirect errors.
+- **Production Site URL:** `https://airwise-web.onrender.com`
+- **Redirect URLs:** keep `http://localhost:5173` and `https://airwise-web.onrender.com`; add `http://localhost:5173/auth/callback*` and `https://airwise-web.onrender.com/auth/callback*` for the app's OAuth callback route and its `next` query parameter.
+- **Success check:** Email confirmation and password reset links return to AIRWISE without invalid-redirect errors. After Google is enabled, the Google callback returns to `/auth/callback` and completes sign-in.
+
+### Enable Google sign-in for the deployed app
+
+The code is already wired to Supabase Google OAuth. The hosted Supabase provider must be enabled with Google OAuth credentials; Render environment variables cannot activate this provider.
+
+1. In the [Google Auth Platform](https://console.cloud.google.com/auth/overview), configure the consent screen and create an OAuth client with application type **Web application**. Add `https://airwise-web.onrender.com` under **Authorized JavaScript origins**. If the consent screen is in Testing mode, add the Google account you will use as a test user.
+2. Under **Authorized redirect URIs**, add `https://xvwmvolauhtfslylvfmc.supabase.co/auth/v1/callback`.
+3. In [Supabase Authentication → Sign In / Providers](https://supabase.com/dashboard/project/xvwmvolauhtfslylvfmc/auth/providers), expand **Google**, turn it on, enter that OAuth client's **Client ID** and **Client Secret**, and save.
+4. Confirm the Step 7 URL configuration includes the production callback allowlist entry. Do not put the Google client secret in Render, a `VITE_*` variable, or Git.
+5. Verify `/auth/v1/settings` reports Google enabled, then click **Continue with Google** on `https://airwise-web.onrender.com/auth/login`. It should open Google's consent/sign-in page and return to AIRWISE.
 
 ## Step 8. Environment Variable Locations Summary
 - **Local untracked files (gitignored):** root `.env` (for backend), `frontend/.env.local` (for frontend).

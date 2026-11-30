@@ -151,6 +151,7 @@ def build_demo_forecast(
         record_type="demo",
         source=_demo_source(),
         retrieved_at=now_utc,
+        quality_status="demo",
         points=points,
         limitations=_demo_limitations(fallback_reason),
     )

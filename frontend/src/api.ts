@@ -674,6 +674,8 @@ export function toPlanBody(
   options?: { goals?: GoalCode[]; timeOfDay?: TimeOfDay | null },
 ) {
   return {
+    latitude: summary.location.latitude,
+    longitude: summary.location.longitude,
     persona,
     budget_preference: budget,
     routine,

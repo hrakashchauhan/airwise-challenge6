@@ -2313,6 +2313,17 @@ components:
         retrieved_at:
           type: string
           title: Retrieved At
+        quality_status:
+          type: string
+          enum:
+          - valid
+          - stale
+          - partial
+          - suspect
+          - unavailable
+          - demo
+          title: Quality Status
+          default: valid
         points:
           items:
             $ref: '#/components/schemas/ForecastPoint'
@@ -3188,6 +3199,20 @@ components:
             maxLength: 120
           - type: 'null'
           title: Location Label
+        latitude:
+          anyOf:
+          - type: number
+            maximum: 90.0
+            minimum: -90.0
+          - type: 'null'
+          title: Latitude
+        longitude:
+          anyOf:
+          - type: number
+            maximum: 180.0
+            minimum: -180.0
+          - type: 'null'
+          title: Longitude
       additionalProperties: false
       type: object
       required:

@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from app.data.evidence import validate_evidence_ids
 from app.schemas.api import (
     ActionPriority,
     BudgetPreference,
+    ForecastResponse,
     PlanAction,
     PlanRecordType,
     PlanRequest,
@@ -16,7 +19,7 @@ from app.schemas.api import (
     PollutantValue,
 )
 
-RULE_VERSION = "airwise-rules-1.0.0"
+RULE_VERSION = "airwise-rules-1.1.0"
 
 ConcentrationTier = Literal["unknown", "lower", "elevated", "high", "very_high"]
 _ALLOWED_UG_M3_UNITS = frozenset({"μg/m³", "ug/m3", "µg/m³", "ug/m^3", "mcg/m3"})
@@ -44,64 +47,37 @@ def _extract_pollutant_map(pollutants: list[PollutantValue]) -> tuple[dict[str, 
 
 
 def classify_concentration_tier(pollutants: list[PollutantValue]) -> tuple[ConcentrationTier, str]:
-    """Classify ambient concentration band internally without computing Indian CPCB AQI."""
+    """Classify planning bands without calculating or implying Indian CPCB AQI."""
     pmap, unit_notes = _extract_pollutant_map(pollutants)
-    pm25 = pmap.get("pm2_5")
-    pm10 = pmap.get("pm10")
-    no2 = pmap.get("no2")
-    o3 = pmap.get("o3")
-    so2 = pmap.get("so2")
-
-    if pm25 is None and pm10 is None and no2 is None and o3 is None and so2 is None:
+    tiered_pollutants = {name: value for name, value in pmap.items() if name in {"pm2_5", "pm10", "no2", "o3", "so2"}}
+    if not tiered_pollutants:
         if unit_notes:
             return "unknown", unit_notes[0]
+        if "co" in pmap:
+            return "unknown", "CO concentration is present but is not assigned an AIRWISE planning band."
         return "unknown", "No numeric pollutant readings were provided."
 
-    # Heuristic exposure-planning concentration tiers (ug/m3) — explicitly NOT CPCB AQI.
+    # These are conservative exposure-planning bands, not official AQI levels.
+    # Evaluate every supported pollutant independently so one lower particulate
+    # value cannot mask a higher NO2, O3, or SO2 planning band.
     tier_rank = 0
-    basis_parts: list[str] = []
+    for pollutant, value in tiered_pollutants.items():
+        if pollutant == "pm2_5":
+            rank = 4 if value >= 90 else 3 if value >= 60 else 2 if value >= 30 else 1
+        elif pollutant == "pm10":
+            rank = 4 if value >= 250 else 3 if value >= 100 else 2 if value >= 50 else 1
+        elif pollutant == "no2":
+            rank = 2 if value >= 80 else 1
+        elif pollutant == "o3":
+            rank = 2 if value >= 100 else 1
+        else:  # so2
+            rank = 2 if value >= 80 else 1
+        tier_rank = max(tier_rank, rank)
 
-    if pm25 is not None:
-        basis_parts.append(f"PM2.5={pm25:.1f} ug/m3")
-        if pm25 >= 90:
-            tier_rank = max(tier_rank, 4)
-        elif pm25 >= 60:
-            tier_rank = max(tier_rank, 3)
-        elif pm25 >= 30:
-            tier_rank = max(tier_rank, 2)
-        else:
-            tier_rank = max(tier_rank, 1)
-
-    if pm10 is not None:
-        basis_parts.append(f"PM10={pm10:.1f} ug/m3")
-        if pm10 >= 250:
-            tier_rank = max(tier_rank, 4)
-        elif pm10 >= 100:
-            tier_rank = max(tier_rank, 3)
-        elif pm10 >= 50:
-            tier_rank = max(tier_rank, 2)
-        else:
-            tier_rank = max(tier_rank, 1)
-
-    if no2 is not None and (tier_rank < 2 or pm25 is None):
-        if no2 >= 80:
-            basis_parts.append(f"NO2={no2:.1f} ug/m3")
-            tier_rank = max(tier_rank, 2)
-        elif not basis_parts:
-            basis_parts.append(f"NO2={no2:.1f} ug/m3")
-            tier_rank = max(tier_rank, 1)
-
-    if o3 is not None and (tier_rank < 2 or pm25 is None):
-        if o3 >= 100:
-            basis_parts.append(f"O3={o3:.1f} ug/m3")
-            tier_rank = max(tier_rank, 2)
-        elif not basis_parts:
-            basis_parts.append(f"O3={o3:.1f} ug/m3")
-            tier_rank = max(tier_rank, 1)
-
-    if so2 is not None and not basis_parts:
-        basis_parts.append(f"SO2={so2:.1f} ug/m3")
-        tier_rank = max(tier_rank, 2 if so2 >= 80 else 1)
+    labels = {"pm2_5": "PM2.5", "pm10": "PM10", "no2": "NO2", "o3": "O3", "so2": "SO2"}
+    basis_parts = [f"{labels[name]}={value:.1f} ug/m3" for name, value in tiered_pollutants.items()]
+    if "co" in pmap:
+        basis_parts.append(f"CO={pmap['co']:.1f} ug/m3 (not tiered)")
 
     rank_to_tier: dict[int, ConcentrationTier] = {
         0: "unknown",
@@ -111,6 +87,76 @@ def classify_concentration_tier(pollutants: list[PollutantValue]) -> tuple[Conce
         4: "very_high",
     }
     return rank_to_tier[tier_rank], ", ".join(basis_parts) if basis_parts else "available pollutant concentrations"
+
+
+@dataclass(frozen=True)
+class ForecastAssessment:
+    peak_time: datetime
+    tier: ConcentrationTier
+    basis: str
+    pollutants: list[PollutantValue]
+    quality_status: str
+    source_ref: str
+
+    @property
+    def peak_time_ist(self) -> str:
+        india_time = self.peak_time.astimezone(timezone(timedelta(hours=5, minutes=30)))
+        return india_time.strftime("%H:%M IST")
+
+
+_TIER_RANK: dict[ConcentrationTier, int] = {
+    "unknown": 0,
+    "lower": 1,
+    "elevated": 2,
+    "high": 3,
+    "very_high": 4,
+}
+
+
+def _assess_model_forecast(
+    forecast: ForecastResponse | None,
+) -> tuple[ForecastAssessment | None, str | None]:
+    if forecast is None:
+        return None, None
+    if (
+        forecast.record_type != "forecast"
+        or forecast.source.provider != "open_meteo_cams"
+        or forecast.source.data_kind != "model_forecast"
+    ):
+        return None, "A non-live, non-CAMS, or non-forecast response was excluded from precaution triggers."
+    if forecast.quality_status not in ("valid", "partial"):
+        return None, f"The CAMS forecast quality is {forecast.quality_status}; it was not used to trigger precautions."
+
+    now = datetime.now(timezone.utc)
+    horizon_end = now + timedelta(hours=24)
+    points = [
+        point for point in forecast.points
+        if now - timedelta(hours=1) <= point.valid_time <= horizon_end
+    ]
+    if not points:
+        return None, "CAMS returned no current or upcoming intervals for the 24-hour planning window."
+
+    assessments: list[tuple[int, datetime, ConcentrationTier, str, list[PollutantValue]]] = []
+    for point in points:
+        tier, basis = classify_concentration_tier(point.pollutants)
+        if tier != "unknown":
+            assessments.append((_TIER_RANK[tier], point.valid_time, tier, basis, point.pollutants))
+    if not assessments:
+        return None, "The CAMS forecast had no supported numeric pollutant values for the AIRWISE planning bands."
+
+    # In a tie, use the earliest interval at the highest band so the plan warns
+    # before the first forecasted higher-exposure window.
+    rank, peak_time, tier, basis, pollutants = max(assessments, key=lambda item: (item[0], -item[1].timestamp()))
+    grid = f" (~{forecast.source.grid_resolution_km:g} km grid)" if forecast.source.grid_resolution_km else ""
+    source_ref = f"{forecast.source.source_name} 24-hour model forecast{grid}"
+    return ForecastAssessment(
+        peak_time=peak_time,
+        tier=tier,
+        basis=basis,
+        pollutants=pollutants,
+        quality_status=forecast.quality_status,
+        source_ref=source_ref,
+    ), None
 
 
 def _budget_allows(action_cost: BudgetPreference, user_budget: BudgetPreference) -> bool:
@@ -135,7 +181,7 @@ def _source_ref(req: PlanRequest, record_type: PlanRecordType) -> str:
 
 
 def _priority_for_ambient(tier: ConcentrationTier, record_type: PlanRecordType, quality_status: str | None) -> ActionPriority:
-    if record_type in ("demo", "unknown") or quality_status == "stale":
+    if record_type in ("demo", "unknown") or quality_status in ("stale", "partial", "suspect", "unavailable", "demo"):
         return "low" if tier in ("unknown", "lower") else "medium"
     if tier in ("high", "very_high"):
         return "high"
@@ -156,7 +202,13 @@ def _apply_time_hint(default_timing: str, req: PlanRequest) -> str:
     return default_timing
 
 
-def _indoor_action(req: PlanRequest, tier: ConcentrationTier, source_ref: str) -> PlanAction:
+def _indoor_action(
+    req: PlanRequest,
+    tier: ConcentrationTier,
+    source_ref: str,
+    *,
+    particulate_tier: ConcentrationTier,
+) -> PlanAction:
     indoor = req.indoor_context
     has_combustion = bool(indoor and indoor.cooking_or_combustion_present)
     has_smoke = bool(indoor and indoor.visible_smoke)
@@ -225,7 +277,7 @@ def _indoor_action(req: PlanRequest, tier: ConcentrationTier, source_ref: str) -
             data_source_ref=source_ref,
         )
 
-    if tier in ("high", "very_high") and req.air_record_type != "demo" and req.quality_status != "stale":
+    if particulate_tier in ("high", "very_high") and req.air_record_type != "demo" and req.quality_status not in ("stale", "partial", "suspect"):
         return PlanAction(
             id="ACT_INDOOR_CONDITIONAL_BUFFER",
             title="Close exterior windows during peak outdoor haze/traffic, but avoid indoor combustion",
@@ -424,10 +476,14 @@ def _optional_mitigation_action(
     record_type: PlanRecordType,
     source_ref: str,
 ) -> PlanAction:
-    # Only recommend paid gear when real (non-demo, non-stale) elevated/high ambient data justifies it AND budget allows.
-    data_justifies_gear = record_type not in ("demo", "unknown") and req.quality_status != "stale"
+    # Paid gear requires complete, fresh, non-demo data plus a budget allowance.
+    data_justifies_gear = record_type not in ("demo", "unknown") and req.quality_status in (None, "valid")
+    particulate_pollutants = [
+        pollutant for pollutant in req.pollutants if pollutant.pollutant in ("pm2_5", "pm10")
+    ]
+    particulate_tier, _ = classify_concentration_tier(particulate_pollutants)
 
-    if data_justifies_gear and _budget_allows("flexible", req.budget_preference) and tier in ("high", "very_high"):
+    if data_justifies_gear and _budget_allows("flexible", req.budget_preference) and particulate_tier in ("high", "very_high"):
         return PlanAction(
             id="ACT_PORTABLE_HEPA_BEDROOM",
             title="Use an appropriately sized HEPA air cleaner in a closed-window sleeping room if budget allows",
@@ -448,7 +504,7 @@ def _optional_mitigation_action(
             data_source_ref=source_ref,
         )
 
-    if data_justifies_gear and _budget_allows("low_cost", req.budget_preference) and tier in ("elevated", "high", "very_high"):
+    if data_justifies_gear and _budget_allows("low_cost", req.budget_preference) and particulate_tier in ("elevated", "high", "very_high"):
         return PlanAction(
             id="ACT_FIT_RESPIRATOR_HIGH_EXPOSURE",
             title="Consider a well-fitting N95/FFP2-style respirator during unavoidable smoky or dusty outdoor periods",
@@ -489,17 +545,93 @@ def _optional_mitigation_action(
     )
 
 
-def build_daily_plan(req: PlanRequest) -> PlanResponse:
-    """Deterministically generate feasible daily actions with provenance, priority, and limitations."""
+def _forecast_window_action(
+    assessment: ForecastAssessment,
+    *,
+    source_ref: str,
+) -> PlanAction | None:
+    if assessment.tier not in ("elevated", "high", "very_high"):
+        return None
+
+    priority: ActionPriority = "high" if assessment.quality_status == "valid" and assessment.tier in ("high", "very_high") else "medium"
+    return PlanAction(
+        id="ACT_FORECAST_ACTIVITY_WINDOW",
+        title=f"Plan demanding outdoor activity around the forecasted {assessment.tier.replace('_', ' ')} window",
+        why=(
+            f"The backend's next-24-hour CAMS forecast reaches its highest AIRWISE planning band around "
+            f"{assessment.peak_time_ist}: {assessment.basis}. This is a regional model trend, not an official AQI or a street-level reading."
+        ),
+        timing=(
+            f"When practical, move vigorous outdoor activity away from around {assessment.peak_time_ist}; "
+            "check the nearest current station reading and local public-health alerts before time-sensitive travel."
+        ),
+        effort="low",
+        cost_band="no_cost",
+        evidence_ids=validate_evidence_ids(["E003", "E004", "E010"]),
+        limitations=[
+            "CAMS Global is a coarse regional grid and may miss roadside, neighbourhood, or indoor changes.",
+            "This is general exposure-planning guidance, not a medical assessment or a guarantee that any time is risk-free.",
+        ],
+        relevant_pollutant_or_condition=f"Forecast ambient concentrations ({assessment.basis})",
+        priority=priority,
+        data_source_ref=source_ref,
+    )
+
+
+def build_daily_plan(
+    req: PlanRequest,
+    *,
+    forecast: ForecastResponse | None = None,
+    forecast_unavailable_reason: str | None = None,
+) -> PlanResponse:
+    """Generate feasible actions from the strongest valid current or backend forecast signal."""
     record_type: PlanRecordType = req.air_record_type or ("unknown" if not req.pollutants else "model_estimate")
+    quality_status = req.quality_status
     tier, basis = classify_concentration_tier(req.pollutants)
     source_ref = _source_ref(req, record_type)
+    current_tier = tier
+    forecast_assessment, forecast_rejection = _assess_model_forecast(forecast)
+    forecast_used = bool(
+        forecast_assessment
+        and record_type != "demo"
+        and _TIER_RANK[forecast_assessment.tier] >= _TIER_RANK[tier]
+    )
 
+    if forecast_used and forecast_assessment is not None:
+        record_type = "forecast"
+        quality_status = forecast_assessment.quality_status
+        basis = f"next-24-hour CAMS peak around {forecast_assessment.peak_time_ist}: {forecast_assessment.basis}"
+        source_ref = forecast_assessment.source_ref
+        if req.source_name and req.source_name not in source_ref and req.air_record_type == "observation":
+            source_ref = f"{source_ref} + current {req.source_name} observation"
+        tier = forecast_assessment.tier
+    elif forecast_assessment is not None and req.source_name:
+        source_ref = f"{source_ref}; CAMS forecast checked"
+
+    selected_pollutants = (
+        forecast_assessment.pollutants
+        if forecast_used and forecast_assessment is not None
+        else req.pollutants
+    )
+    rule_req = req.model_copy(
+        update={
+            "air_record_type": record_type,
+            "quality_status": quality_status,
+            "pollutants": selected_pollutants,
+        }
+    )
+    particulate_tier, _ = classify_concentration_tier(
+        [pollutant for pollutant in selected_pollutants if pollutant.pollutant in ("pm2_5", "pm10")]
+    )
     raw_candidates = [
-        _indoor_action(req, tier, source_ref),
-        _persona_action(req, tier, basis, record_type, source_ref),
-        _optional_mitigation_action(req, tier, record_type, source_ref),
+        _indoor_action(rule_req, tier, source_ref, particulate_tier=particulate_tier),
+        _persona_action(rule_req, tier, basis, record_type, source_ref),
     ]
+    if forecast_used and forecast_assessment is not None:
+        forecast_action = _forecast_window_action(forecast_assessment, source_ref=source_ref)
+        if forecast_action is not None:
+            raw_candidates.append(forecast_action)
+    raw_candidates.append(_optional_mitigation_action(rule_req, tier, record_type, source_ref))
 
     # Deduplicate action IDs (e.g., if goals/routines overlapped) and enforce strict budget invariant
     seen_ids: set[str] = set()
@@ -531,7 +663,7 @@ def build_daily_plan(req: PlanRequest) -> PlanResponse:
     limitations: list[str] = []
     if record_type == "demo":
         limitations.append("DEMO — NOT LIVE DATA: This plan was generated using fictional demo air records.")
-    elif req.quality_status == "stale":
+    elif quality_status == "stale":
         limitations.append(
             "STALE FORECAST WARNING: This plan uses cached forecast data that may not reflect current outdoor conditions."
         )
@@ -540,15 +672,36 @@ def build_daily_plan(req: PlanRequest) -> PlanResponse:
             "Modelled forecast/estimate basis (~45 km grid): not a street-level measurement or official Indian CPCB AQI."
         )
 
-    _, unit_notes = _extract_pollutant_map(req.pollutants)
+    if req.latitude is not None:
+        if forecast_used and forecast_assessment is not None:
+            if forecast_assessment.quality_status == "partial":
+                limitations.append("CAMS pollutant coverage is partial; available values are used and missing values are never treated as zero.")
+            limitations.append("Forecast timing is regional guidance; check nearer-term station data and local alerts before changing essential plans.")
+        elif forecast_assessment is not None and current_tier != "unknown":
+            if quality_status == "valid":
+                limitations.append("The current verified reading is at least as elevated as the forecast peak; the plan prioritizes the current reading.")
+            else:
+                limitations.append("The current summary has at least as elevated a planning band as the forecast peak; verify it with a fresh station reading before time-sensitive decisions.")
+        else:
+            limitations.append(
+                forecast_unavailable_reason
+                or forecast_rejection
+                or "A verified fresh CAMS forecast was unavailable; this plan uses current data only."
+            )
+
+    _, unit_notes = _extract_pollutant_map(selected_pollutants)
     limitations.extend(unit_notes)
     if record_type == "unknown" or tier == "unknown":
         limitations.append(
             "Current pollutant readings were incomplete or unavailable; guidance reflects general precautionary principles."
         )
 
-    if "pm2_5" not in {p.pollutant for p in req.pollutants if p.value is not None} and req.pollutants:
+    if "pm2_5" not in {p.pollutant for p in selected_pollutants if p.value is not None} and selected_pollutants:
         limitations.append("PM2.5 reading was unavailable; fine-particle severity may be under-represented.")
+    if any(p.pollutant == "co" and p.value is not None for p in selected_pollutants):
+        limitations.append(
+            "Ambient CO model values do not measure indoor carbon monoxide and are not used to set an AIRWISE planning band."
+        )
 
     limitations.extend(
         [
@@ -566,8 +719,10 @@ def build_daily_plan(req: PlanRequest) -> PlanResponse:
             "goals": sorted(set(req.goals)),
             "time_of_day": req.time_of_day,
             "record_type": record_type,
-            "quality_status": req.quality_status,
+            "quality_status": quality_status,
             "tier": tier,
+            "basis": basis,
+            "forecast_peak_at": forecast_assessment.peak_time.isoformat() if forecast_used and forecast_assessment else None,
             "action_ids": [a.id for a in filtered],
         },
         sort_keys=True,

@@ -1,9 +1,16 @@
 """Tests for deterministic recommendation rules, budget bounds, and safety guardrails."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 
+from app.config import Settings
 from app.data.evidence import EVIDENCE_REGISTRY
+from app.main import create_app
+from app.schemas.api import ForecastPoint, ForecastResponse, PlanRequest, PollutantValue, SourceMetadata
+from app.services.recommendation_engine import build_daily_plan, classify_concentration_tier
+from tests.conftest import json_transport, make_open_meteo_payload
 
 ALL_PERSONAS = (
     "resident",
@@ -13,6 +20,121 @@ ALL_PERSONAS = (
     "household_cook",
     "older_adult",
 )
+
+
+def test_backend_cams_forecast_drives_pollutant_specific_precaution_window() -> None:
+    payload = make_open_meteo_payload(
+        hours=48,
+        pm25_value=10.0,
+        pm10_value=15.0,
+        no2_value=20.0,
+        o3_value=25.0,
+        so2_value=12.0,
+        co_value=600.0,
+    )
+    payload["hourly"]["ozone"][14] = 165.0
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=True,
+        upstream_retry_base_delay_seconds=0.0,
+    )
+    app = create_app(settings, http_transport=json_transport(200, payload))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/plan",
+            json={
+                "persona": "resident",
+                "budget_preference": "flexible",
+                "routine": ["exercise"],
+                "air_record_type": "unknown",
+                "latitude": 9.9312,
+                "longitude": 76.2673,
+            },
+        )
+
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["record_type"] == "forecast"
+    forecast_action = next(action for action in plan["actions"] if action["id"] == "ACT_FORECAST_ACTIVITY_WINDOW")
+    assert "O3=165.0 ug/m3" in forecast_action["why"]
+    assert "IST" in forecast_action["timing"]
+    assert forecast_action["data_source_ref"].startswith("Open-Meteo Air Quality API (CAMS Global)")
+    assert "not an official AQI" in forecast_action["why"]
+    assert any("do not measure indoor carbon monoxide" in limitation for limitation in plan["limitations"])
+    assert not any(action["id"] in ("ACT_FIT_RESPIRATOR_HIGH_EXPOSURE", "ACT_PORTABLE_HEPA_BEDROOM") for action in plan["actions"])
+
+
+def test_plan_forecast_outage_uses_current_data_and_says_forecast_missing() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        airwise_data_mode="live",
+        airwise_enable_cams_forecast=True,
+        upstream_max_retries=0,
+        upstream_retry_base_delay_seconds=0.0,
+    )
+    app = create_app(settings, http_transport=json_transport(429, {"error": "rate limited"}))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/plan",
+            json={
+                "persona": "resident",
+                "budget_preference": "no_cost",
+                "air_record_type": "observation",
+                "quality_status": "valid",
+                "source_name": "OpenAQ station",
+                "pollutants": [{"pollutant": "pm2_5", "value": 20.0, "unit": "ug/m3", "averaging_period": "1h"}],
+                "latitude": 9.9312,
+                "longitude": 76.2673,
+            },
+        )
+
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["record_type"] == "observation"
+    assert not any(action["id"] == "ACT_FORECAST_ACTIVITY_WINDOW" for action in plan["actions"])
+    assert any("could not retrieve a verified fresh model forecast" in limitation.lower() for limitation in plan["limitations"])
+
+
+def test_pollutant_planning_band_uses_highest_supported_species_and_keeps_co_unclassified() -> None:
+    pm25 = PollutantValue(pollutant="pm2_5", value=12.0, unit="ug/m3", averaging_period="1h")
+    ozone = PollutantValue(pollutant="o3", value=165.0, unit="ug/m3", averaging_period="1h")
+    co = PollutantValue(pollutant="co", value=600.0, unit="ug/m3", averaging_period="1h")
+
+    tier, basis = classify_concentration_tier([pm25, ozone, co])
+    assert tier == "elevated"
+    assert "O3=165.0 ug/m3" in basis
+    assert "CO=600.0 ug/m3 (not tiered)" in basis
+    assert classify_concentration_tier([co])[0] == "unknown"
+
+
+def test_stale_or_demo_forecast_never_drives_a_new_precaution_band() -> None:
+    point_time = datetime.now(timezone.utc) + timedelta(hours=3)
+    pollutants = [
+        PollutantValue(pollutant="pm2_5", value=120.0, unit="ug/m3", averaging_period="1h"),
+    ]
+    stale_forecast = ForecastResponse(
+        record_type="forecast",
+        source=SourceMetadata(
+            provider="open_meteo_cams",
+            source_name="CAMS Global",
+            data_kind="model_forecast",
+        ),
+        retrieved_at=datetime.now(timezone.utc),
+        quality_status="stale",
+        points=[ForecastPoint(valid_time=point_time, pollutants=pollutants)],
+        limitations=["stale"],
+    )
+    request = PlanRequest(persona="resident", budget_preference="flexible", latitude=9.9, longitude=76.2)
+
+    plan = build_daily_plan(request, forecast=stale_forecast)
+    assert plan.record_type == "unknown"
+    assert not any(action.id == "ACT_FORECAST_ACTIVITY_WINDOW" for action in plan.actions)
+    assert any("quality is stale" in limitation.lower() for limitation in plan.limitations)
 
 
 def test_all_personas_and_strict_no_cost_budget(demo_app) -> None:

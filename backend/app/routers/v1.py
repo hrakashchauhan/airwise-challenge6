@@ -147,8 +147,28 @@ async def get_air_forecast(
 
 
 @router.post("/plan", response_model=PlanResponse, operation_id="createDailyPlan")
-async def create_daily_plan(payload: PlanRequest) -> PlanResponse:
-    return build_daily_plan(payload)
+async def create_daily_plan(request: Request, payload: PlanRequest) -> PlanResponse:
+    forecast: ForecastResponse | None = None
+    forecast_unavailable_reason: str | None = None
+    if payload.latitude is not None and payload.longitude is not None:
+        try:
+            forecast = await request.app.state.air_service.get_air_forecast(
+                payload.latitude,
+                payload.longitude,
+                hours=24,
+                request_id=getattr(request.state, "request_id", None),
+            )
+        except APIError:
+            # Planning stays available on current verified data, but never
+            # disguises a forecast outage or falls back to synthetic values.
+            forecast_unavailable_reason = (
+                "The backend could not retrieve a verified fresh model forecast; this plan uses available current data only."
+            )
+    return build_daily_plan(
+        payload,
+        forecast=forecast,
+        forecast_unavailable_reason=forecast_unavailable_reason,
+    )
 
 
 @router.post("/assistant/message", response_model=AssistantResponse, operation_id="postAssistantMessage")

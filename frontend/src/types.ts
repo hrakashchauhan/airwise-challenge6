@@ -135,6 +135,7 @@ export type ForecastResponse = {
   record_type: 'forecast' | 'model_estimate' | 'demo';
   source: Source;
   retrieved_at: string;
+  quality_status?: 'valid' | 'stale' | 'partial' | 'suspect' | 'unavailable' | 'demo';
   points: ForecastPoint[];
   limitations: string[];
 };
