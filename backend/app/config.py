@@ -4,8 +4,9 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,13 +26,20 @@ class Settings(BaseSettings):
         env_file=_LOCAL_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
-    app_env: str = Field(default="development")
+    app_env: str = Field(
+        default="development",
+        validation_alias=AliasChoices("APP_ENV", "ENVIRONMENT"),
+    )
     app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8000, ge=1, le=65535)
     api_version: str = Field(default="1.0.0")
-    cors_origins: str = Field(default="http://localhost:5173,http://127.0.0.1:5173")
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173",
+        validation_alias=AliasChoices("CORS_ORIGINS", "CORS_ALLOWED_ORIGINS"),
+    )
 
     # Provider toggles & strict no-demo production stance
     airwise_data_mode: Literal["demo", "auto", "live"] = Field(default="live")
@@ -51,6 +59,22 @@ class Settings(BaseSettings):
     cpcb_ogd_resource_id: str | None = Field(default=None)
     openaq_api_key: SecretStr | None = Field(default=None)
     nasa_firms_map_key: SecretStr | None = Field(default=None)
+    nasa_firms_source: Literal[
+        "VIIRS_SNPP_NRT",
+        "VIIRS_SNPP_SP",
+        "VIIRS_NOAA20_NRT",
+        "VIIRS_NOAA20_SP",
+        "VIIRS_NOAA21_NRT",
+        "VIIRS_NOAA21_SP",
+        "MODIS_NRT",
+        "MODIS_SP",
+    ] = Field(default="VIIRS_SNPP_NRT")
+    openmeteo_air_quality_base_url: str = Field(
+        default="https://air-quality-api.open-meteo.com/v1/air-quality"
+    )
+    openmeteo_weather_base_url: str = Field(
+        default="https://api.open-meteo.com/v1/forecast"
+    )
     imd_api_token: SecretStr | None = Field(default=None)
 
     # Geospatial / tile / geocoder configuration (separate from renderer)
@@ -103,6 +127,32 @@ class Settings(BaseSettings):
     cache_fresh_ttl_seconds: int = Field(default=900, ge=1, le=86400)
     cache_stale_ttl_seconds: int = Field(default=21600, ge=60, le=604800)
     cache_max_entries: int = Field(default=256, ge=8, le=4096)
+
+    @field_validator("openmeteo_air_quality_base_url", "openmeteo_weather_base_url")
+    @classmethod
+    def validate_open_meteo_endpoint(cls, value: str, info) -> str:
+        """Allow only the documented HTTPS Open-Meteo endpoints, preventing SSRF."""
+        expected = {
+            "openmeteo_air_quality_base_url": (
+                "air-quality-api.open-meteo.com",
+                "/v1/air-quality",
+            ),
+            "openmeteo_weather_base_url": ("api.open-meteo.com", "/v1/forecast"),
+        }
+        expected_host, expected_path = expected[info.field_name]
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != expected_host
+            or parsed.port not in (None, 443)
+            or parsed.path != expected_path
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("Open-Meteo endpoint must match its documented HTTPS host and path.")
+        return value.strip()
 
     def parsed_cors_origins(self) -> list[str]:
         """Return clean list of non-empty CORS origins, rejecting unsafe wildcards."""

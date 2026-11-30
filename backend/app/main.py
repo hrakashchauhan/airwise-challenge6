@@ -53,6 +53,7 @@ def create_app(
         timeout_seconds=cfg.upstream_timeout_seconds,
         max_retries=cfg.upstream_max_retries,
         retry_base_delay_seconds=cfg.upstream_retry_base_delay_seconds,
+        endpoint_url=cfg.openmeteo_air_quality_base_url,
     )
     cpcb_adapter = CpcbOgdAdapter(
         enabled=cfg.airwise_enable_live_cpcb,
@@ -83,11 +84,13 @@ def create_app(
         retry_base_delay_seconds=cfg.upstream_retry_base_delay_seconds,
         fresh_ttl_seconds=cfg.cache_fresh_ttl_seconds,
         stale_ttl_seconds=cfg.cache_stale_ttl_seconds,
+        endpoint_url=cfg.openmeteo_weather_base_url,
         http_transport=http_transport,
     )
     firms_adapter = NasaFirmsAdapter(
         enabled=cfg.airwise_enable_firms_fire,
         map_key=cfg.resolved_firms_key(),
+        source=cfg.nasa_firms_source,
         timeout_seconds=cfg.upstream_timeout_seconds,
         fresh_ttl_seconds=max(cfg.cache_fresh_ttl_seconds, 1800),
         stale_ttl_seconds=cfg.cache_stale_ttl_seconds,
