@@ -1,5 +1,14 @@
 # AIRWISE v7 Execution Status
 
+## Recovery integration - 2026-11-30
+
+- Integrated backend configuration, provider-adapter, and geospatial recovery work on `main`.
+- Added safe aliases for the supplied `ENVIRONMENT` / `CORS_ALLOWED_ORIGINS` names, validated official Open-Meteo endpoints, wired the supplied FIRMS source setting, fixed OpenAQ v3 longitude/latitude ordering, bounded provider payloads, preserved coarse coordinate privacy, and removed invalid `0,0` station markers.
+- The frontend now preserves a sanitized backend `503 SOURCE_UNAVAILABLE` reason instead of presenting every provider/configuration failure as a cold-start message.
+- Verification: backend `70 passed`; focused geospatial/provider suites `14 passed` and `10 passed`; frontend `46 passed`, typecheck passed, and production build passed. Pack validation passed with Python 3.13. One existing Starlette/httpx deprecation warning remains.
+- Local live evidence: OpenAQ key authentication/schema verified but no stations in the tested coarse Patna/Delhi areas; NASA FIRMS authentication/schema verified with zero detections in the tested Patna day; CPCB/data.gov.in timed out at 8s and 18s, so its authentication is unverified. CAMS/weather/IMD/OpenAI remain intentionally off in the local env.
+- Production was rechecked after the code work (before deployment): API liveness is healthy, readiness is degraded, all credentialed environmental sources are disabled in the Render process, and `/air/summary` returns `503`. Local `.env` and the supplied Downloads file do not configure Render automatically.
+
 ## Recovery verification — 2026-11-30
 
 - **Working branch:** `main`; changes are local and uncommitted.
