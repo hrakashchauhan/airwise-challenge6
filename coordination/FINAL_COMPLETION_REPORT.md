@@ -6,6 +6,8 @@
 **Frontend Service:** `https://airwise-web.onrender.com`
 **Supabase Project:** `xvwmvolauhtfslylvfmc` (`https://xvwmvolauhtfslylvfmc.supabase.co`)
 
+> **Superseded live-state note (2026-11-30):** This baseline report is historical. The recovery work is now on `main` and CI is green, but the currently running Render services have not consumed the pushed revision: environmental providers are disabled and `/air/summary` is `503`. Treat `AIRWISE_EXECUTION_STATUS.md` and the exact Render/Supabase steps in `coordination/USER_CONNECTION_GUIDE.md` as authoritative.
+
 ---
 
 ## 1. Comprehensive Status Matrix

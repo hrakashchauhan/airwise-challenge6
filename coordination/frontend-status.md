@@ -3,6 +3,8 @@
 **Updated:** 2026-11-29T15:40:00Z
 **Owner:** Antigravity (Full-Stack Execution)
 
+> **Superseded live-state note (2026-11-30):** This historical report predates the recovery commits. The current deployed frontend still serves the pre-recovery asset hash and must be redeployed from `main`; local typecheck, 46 tests, and production build pass. See `AIRWISE_EXECUTION_STATUS.md` for authoritative current evidence.
+
 ---
 
 ## 1. Architectural Migration Completed

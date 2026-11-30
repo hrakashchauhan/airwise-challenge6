@@ -3,6 +3,8 @@
 **Updated:** 2026-11-29T15:40:00Z
 **Owner:** Antigravity Backend Engineer (`backend/**`, `contracts/openapi.yaml`, `supabase/migrations/**`, `ops/backend/render.yaml`)
 
+> **Superseded live-state note (2026-11-30):** This historical report predates the recovery commits. The current Render process reports all environmental providers disabled and `/air/summary` returns `503` until the pushed Blueprint/environment is deployed. Local backend verification is 70 passed; see `AIRWISE_EXECUTION_STATUS.md` for authoritative current evidence.
+
 ---
 
 ## 1. Architecture Ownership Summary
