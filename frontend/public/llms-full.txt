@@ -1,0 +1,26 @@
+# AIRWISE — full agent context
+
+AIRWISE is an India-first air-quality decision assistant. It combines source-attributed ground-station observations, regional model forecasts, weather context, place search, map station context, and deterministic routine-aware planning. It does not claim personal exposure measurement, indoor measurement, health diagnosis, or guaranteed safety.
+
+## Evidence rules
+
+- A station observation and a model forecast are displayed as different record types.
+- A nearby station is not the user's exact exposure.
+- A model forecast is not street-level or indoor measurement.
+- Satellite fire detections are thermal observations, not proof of pollution causality.
+- Missing, stale, partial, suspect, unavailable, and disabled sources are shown explicitly.
+- Production never converts a provider outage into fabricated demo readings.
+
+## Public routes
+
+See [sitemap.md](https://airwise-web.onrender.com/sitemap.md) and [sitemap.xml](https://airwise-web.onrender.com/sitemap.xml).
+
+## API
+
+- [Health](https://airwise-api-ixcr.onrender.com/api/v1/health)
+- [Source status](https://airwise-api-ixcr.onrender.com/api/v1/source-status)
+- [OpenAPI documentation](https://airwise-api-ixcr.onrender.com/docs)
+
+## Sitemap
+
+See the [full sitemap](https://airwise-web.onrender.com/sitemap.xml).
