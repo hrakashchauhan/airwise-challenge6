@@ -33,13 +33,13 @@ export function searchSupportedCities(query: string): City[] {
 export function formatPrecisionLabel(precision: string): string {
   switch (precision) {
     case 'approximate_city_centre':
-      return 'Approximate city-centre point (~45 km CAMS grid)';
+      return 'Approximate city centre';
     case 'browser_approximate':
-      return 'Approximate browser coarse coordinates';
+      return 'Your approximate location';
     case 'custom_coordinates':
-      return 'Custom WGS84 coordinates (~45 km CAMS grid)';
+      return 'Custom coordinates';
     case 'geocoded_place':
-      return 'Geocoded place point';
+      return 'Geocoded place';
     default:
       return precision.replaceAll('_', ' ');
   }

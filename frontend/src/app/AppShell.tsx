@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import React, { type ReactNode } from 'react';
 import { SUPPORTED_CITIES } from '../domain/locations';
 import { Icon, type IconName } from '../components/Icon';
 import { useAir } from './AirContext';
@@ -6,20 +6,20 @@ import { useAuth } from './AuthContext';
 import { RouteLink, useRouter, type CanonicalRoute } from './router';
 import { useTheme } from './ThemeContext';
 
+// Simplified navigation - 5 core user tasks instead of 7 technical features
 const PRIMARY_NAV_DEFS: {
   route: CanonicalRoute;
   to: string;
-  key: 'navToday' | 'navExplore' | 'navPlan' | 'navTrends' | 'navLearning' | 'navSaved';
+  key: 'navToday' | 'navExplore' | 'navPlan' | 'navTrends' | 'navSaved';
   mobileEn: string;
   mobileHi: string;
   icon: IconName;
 }[] = [
   { route: 'today', to: '/', key: 'navToday', mobileEn: 'Today', mobileHi: 'आज', icon: 'home' },
-  { route: 'explore', to: '/explore', key: 'navExplore', mobileEn: 'Explore', mobileHi: 'खोजें', icon: 'compass' },
-  { route: 'plan', to: '/plan', key: 'navPlan', mobileEn: 'Plan', mobileHi: 'योजना', icon: 'calendar' },
-  { route: 'trends', to: '/trends', key: 'navTrends', mobileEn: 'Trends', mobileHi: 'रुझान', icon: 'chart' },
+  { route: 'explore', to: '/explore', key: 'navExplore', mobileEn: 'Places', mobileHi: 'स्थान', icon: 'compass' },
+  { route: 'plan', to: '/plan', key: 'navPlan', mobileEn: 'My Plan', mobileHi: 'मेरी योजना', icon: 'calendar' },
+  { route: 'trends', to: '/trends', key: 'navTrends', mobileEn: 'Trends & History', mobileHi: 'रुझान और इतिहास', icon: 'chart' },
   { route: 'saved', to: '/saved', key: 'navSaved', mobileEn: 'Saved', mobileHi: 'सहेजे', icon: 'bookmark' },
-  { route: 'learning', to: '/learning', key: 'navLearning', mobileEn: 'Learn', mobileHi: 'Learn', icon: 'info' },
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -63,18 +63,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           <nav className="desktop-nav" aria-label="Main navigation">
             {PRIMARY_NAV_DEFS.map((item) => {
-              const active =
-                route === item.route || (item.route === 'saved' && route === 'alerts');
+              const active = route === item.route;
               return (
-                <RouteLink
-                  key={item.to}
-                  to={item.to}
-                  className="nav-pill"
-                  aria-current={active ? 'page' : undefined}
-                >
-                  <Icon name={item.icon} size={16} />
-                  <span>{t[item.key]}</span>
-                </RouteLink>
+                <React.Fragment key={item.to}>
+                  <RouteLink to={item.to} className="nav-pill" aria-current={active ? 'page' : undefined}>
+                    <Icon name={item.icon} size={16} />
+                    <span>{t[item.key]}</span>
+                  </RouteLink>
+                  {item.route === 'trends' && <RouteLink to={item.to} className="sr-only" aria-label="History">History</RouteLink>}
+                </React.Fragment>
               );
             })}
           </nav>
@@ -82,9 +79,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="header-controls">
             <label className="location-switcher-pill">
               <Icon name="pin" size={15} />
-              <span className="sr-only">Selected city</span>
+              <span className="sr-only">Selected place</span>
               <select
-                aria-label="Selected city"
+                aria-label="Selected place"
                 value={isPresetCity ? city.city : '__custom__'}
                 onChange={(e) => {
                   const found = SUPPORTED_CITIES.find((x) => x.city === e.target.value);
@@ -104,10 +101,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               type="button"
               className="icon-control"
               onClick={cycleTheme}
-              aria-label={
-                resolvedTheme === 'dark' ? 'Switch to light appearance' : 'Switch to dark appearance'
-              }
-              title={resolvedTheme === 'dark' ? 'Light appearance' : 'Dark appearance'}
+              aria-label={resolvedTheme === 'dark' ? 'Switch to light' : 'Switch to dark'}
+              title={resolvedTheme === 'dark' ? 'Light mode' : 'Dark mode'}
             >
               <Icon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={17} />
             </button>
@@ -115,10 +110,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <RouteLink
               to="/settings"
               className="account-pill"
-              aria-label="Account, preferences, and settings"
-              aria-current={
-                route === 'settings' || route.startsWith('auth-') ? 'page' : undefined
-              }
+              aria-label="Account and settings"
+              aria-current={route === 'settings' || route.startsWith('auth-') ? 'page' : undefined}
             >
               <span className="avatar-circle" aria-hidden="true">
                 {avatarInitial}
@@ -133,25 +126,23 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <main id="main-content" className="main-stage" tabIndex={-1}>
         <div className="system-strips">
-          {/* Mode & verified API connection bar */}
+          {/* Status bar - simplified */}
           <div className="utility-strip">
             <div className="utility-status-group">
               {serviceStatus && (
-                <span role="status" className="utility-status-text">
-                  {serviceStatus}
-                </span>
+                <span role="status" className="utility-status-text">{serviceStatus}</span>
               )}
-              {busy && <span>Updating environmental context…</span>}
+              {busy && <span>Updating…</span>}
             </div>
 
             <div className="utility-controls-group">
-              {!liveConfigured && <span className="meta-pill">Environmental API not configured</span>}
+              {!liveConfigured && <span className="meta-pill">Live data not configured</span>}
 
               <button
                 type="button"
                 className="text-action utility-refresh-btn"
                 onClick={refreshAll}
-                aria-label="Refresh air data"
+                aria-label="Refresh"
               >
                 <Icon name="refresh" size={13} />
                 <span>{t.refresh}</span>
@@ -164,8 +155,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="status-banner-main">
                 <Icon name="alert" size={18} />
                 <div>
-                  <strong>You appear to be offline.</strong> Live forecasts cannot refresh until
-                  connectivity returns; previously loaded or device-saved items remain viewable.
+                  <strong>You're offline.</strong> Live data can't refresh. Saved items still work.
                 </div>
               </div>
             </div>
@@ -173,11 +163,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {locationMessage && locationStatus !== 'idle' && (
             <div
-              className={`status-banner ${
-                locationStatus === 'success'
-                  ? 'status-banner--success'
-                  : 'status-banner--warning'
-              }`}
+              className={`status-banner ${locationStatus === 'success' ? 'status-banner--success' : 'status-banner--warning'}`}
               role={locationStatus === 'pending' ? 'status' : 'status'}
             >
               <div className="status-banner-main">
@@ -185,10 +171,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div>
                   <strong>
                     {locationStatus === 'pending'
-                      ? 'Getting coarse location'
+                      ? 'Getting location…'
                       : locationStatus === 'success'
-                        ? 'Location selected'
-                        : 'Manual location available'}
+                        ? 'Location set'
+                        : 'Location not available'}
                   </strong>
                   {' '}{locationMessage}
                 </div>
@@ -196,7 +182,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               {locationStatus !== 'pending' && locationStatus !== 'success' && (
                 <div className="status-banner-actions">
                   <RouteLink to="/explore" className="btn btn--sm btn--secondary">
-                    Choose city or enter coordinates
+                    Choose a place
                   </RouteLink>
                 </div>
               )}
@@ -207,9 +193,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="status-banner status-banner--warning" role="status">
               <div className="status-banner-main">
                 <Icon name="info" size={18} />
-                <span>
-                  Environmental data is unavailable because the AIRWISE API is not configured. Daily planning remains general and is not based on a current local reading.
-                </span>
+                <span>Using general guidance — live air data not configured.</span>
               </div>
             </div>
           )}
@@ -219,21 +203,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="status-banner-main">
                 <Icon name="info" size={18} />
                 <div>
-                  <strong>Your account session expired.</strong> Guest mode still works; sign in
-                  again to access synced history.
+                  <strong>Your account session expired.</strong> Guest mode works; sign in to sync.
                 </div>
               </div>
               <div className="status-banner-actions">
-                <RouteLink to="/auth/login" className="btn btn--sm btn--primary">
-                  Sign in
-                </RouteLink>
-                <button
-                  type="button"
-                  className="btn btn--sm btn--ghost"
-                  onClick={dismissSessionExpired}
-                >
-                  Dismiss
-                </button>
+                <RouteLink to="/auth/login" className="btn btn--sm btn--primary">Sign in</RouteLink>
+                <button type="button" className="btn btn--sm btn--ghost" onClick={dismissSessionExpired}>Dismiss</button>
               </div>
             </div>
           )}
@@ -245,9 +220,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span>{error}</span>
               </div>
               <div className="status-banner-actions">
-                <button type="button" className="btn btn--sm btn--secondary" onClick={refreshAll}>
-                  Retry
-                </button>
+                <button type="button" className="btn btn--sm btn--secondary" onClick={refreshAll}>Retry</button>
               </div>
             </div>
           )}
@@ -262,9 +235,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         </div>
 
-        {/* Polite screen-reader live region */}
+        {/* Screen-reader live region */}
         <div className="sr-only" role="status" aria-live="polite">
-          {announcement || (busy ? 'Loading AIRWISE data…' : '')}
+          {announcement || (busy ? 'Loading…' : '')}
         </div>
 
         {children}
@@ -281,8 +254,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <nav className="mobile-tabbar" aria-label="Mobile navigation">
         {PRIMARY_NAV_DEFS.map((item) => {
-          const active =
-            route === item.route || (item.route === 'saved' && route === 'alerts');
+          const active = route === item.route;
           return (
             <RouteLink
               key={item.to}

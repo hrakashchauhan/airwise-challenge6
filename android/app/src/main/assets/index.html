@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#F5F5F2" id="airwise-theme-color" />
+    <meta
+      name="description"
+      content="AIRWISE — Clear, source-attributed air-quality context and practical daily planning for Indian cities and households."
+    />
+    <title>AIRWISE — Today's Air Context</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('airwise-theme');
+          var prefersDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved =
+            stored === 'dark' || (stored !== 'light' && prefersDark) ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', resolved);
+          var meta = document.getElementById('airwise-theme-color');
+          if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0B0F0D' : '#F5F5F2');
+        } catch (_e) {}
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-BhkyR0lv.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-react-NUb_I4bG.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-supabase-DNRf-bvf.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-DxmPzTQr.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

@@ -104,7 +104,8 @@ def evaluate_freshness(observed_at: datetime | None, *, fresh_max_minutes: int =
     ts = observed_at.replace(tzinfo=timezone.utc) if observed_at.tzinfo is None else observed_at.astimezone(timezone.utc)
     age_min = (datetime.now(timezone.utc) - ts).total_seconds() / 60.0
     if age_min < 0:
-        return "fresh"
+        # A provider timestamp in the future cannot be treated as current data.
+        return "future"
     if age_min <= fresh_max_minutes:
         return "fresh"
     if age_min <= stale_max_minutes:

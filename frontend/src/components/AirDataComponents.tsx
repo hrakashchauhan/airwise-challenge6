@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTheme } from '../app/ThemeContext';
 import {
   describeRecordType,
   evaluateFreshness,
@@ -13,7 +14,22 @@ import type { Action, ActionReasonCode, AirSummary, Pollutant } from '../types';
 import { Icon } from './Icon';
 
 export function ProvenanceBadge({ summary }: { summary: AirSummary }) {
+  const { t } = useTheme();
   const { badgeText, tone } = describeRecordType(summary);
+  
+  // Map tone to plain language label
+  const getPlainLabel = (tone: string) => {
+    switch (tone) {
+      case 'observation': return t.dataTypeObservation;
+      case 'forecast': return t.dataTypeForecast;
+      case 'model_estimate': return t.dataTypeModel;
+      case 'stale': return t.freshnessStale;
+      case 'unavailable': return t.dataTypeUnavailable;
+      case 'demo': return t.demoFixture;
+      default: return badgeText;
+    }
+  };
+  
   const iconName =
     tone === 'observation'
       ? 'check'
@@ -26,7 +42,7 @@ export function ProvenanceBadge({ summary }: { summary: AirSummary }) {
   return (
     <span className={`provenance-badge provenance-badge--${tone}`}>
       <Icon name={iconName} size={14} />
-      <span>{badgeText}</span>
+      <span>{getPlainLabel(tone)}</span>
     </span>
   );
 }
@@ -38,6 +54,8 @@ export function PollutantStrip({
   pollutants: Pollutant[];
   isUnavailable?: boolean;
 }) {
+  const { t } = useTheme();
+  
   if (pollutants.length === 0) {
     return (
       <div className="surface surface--sunken" style={{ padding: 'var(--space-4)' }}>
@@ -45,12 +63,10 @@ export function PollutantStrip({
           <Icon name="info" size={18} />
           <div>
             <strong style={{ display: 'block', fontSize: 'var(--text-body-sm)' }}>
-              {isUnavailable ? 'No current environmental reading' : 'No pollutant readings returned'}
+              {t.noData}
             </strong>
             <span className="text-secondary" style={{ fontSize: 'var(--text-label)' }}>
-              {isUnavailable
-                ? 'No verified environmental source returned a usable reading for this location. Missing values are never shown as zero.'
-                : 'The active source did not report numeric values for this interval. Missing values are never shown as zero.'}
+              {isUnavailable ? t.errorNoStationsNearby : 'No pollutant values were reported for this interval.'}
             </span>
           </div>
         </div>
@@ -79,7 +95,7 @@ export function PollutantStrip({
           >
             <span className="pollutant-name">
               {meta.label}
-              {isPrimary ? ' · Primary' : ''}
+              {isPrimary ? ' · Main' : ''}
             </span>
             <strong
               className={`pollutant-value ${isMissing ? 'pollutant-value--missing' : 'tabular'}`}
@@ -87,7 +103,7 @@ export function PollutantStrip({
               {formatPollutantValue(p.value)}
             </strong>
             <span className="pollutant-unit">
-              {isMissing ? 'Value unavailable' : p.unit || 'Unit unavailable'} ·{' '}
+              {isMissing ? 'Not available' : p.unit || '—'} ·{' '}
               {formatAveragingPeriod(p.averaging_period)}
             </span>
           </div>
@@ -98,14 +114,27 @@ export function PollutantStrip({
 }
 
 export function SourceDisclosure({ summary }: { summary: AirSummary }) {
+  const { t } = useTheme();
   const freshness = evaluateFreshness(summary);
+
+  // Get plain language data type
+  const getDataKindLabel = (kind: string) => {
+    switch (kind) {
+      case 'station_observation': return 'Live station reading';
+      case 'model_forecast': return 'Forecast model';
+      case 'model_estimate': return 'Regional estimate';
+      case 'demo_fixture': return 'Demo data';
+      case 'unavailable': return 'Not available';
+      default: return kind.replaceAll('_', ' ');
+    }
+  };
 
   return (
     <section className="surface" aria-labelledby="provenance-heading">
       <div style={{ display: 'grid', gap: 'var(--space-3)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span className="eyebrow">
-            <Icon name="shield" size={14} /> DATA PROVENANCE &amp; LIMITS
+            <Icon name="shield" size={14} /> {t.sourceLabel} & LIMITS
           </span>
           <span className="meta-pill">{freshness.label}</span>
         </div>
@@ -123,18 +152,18 @@ export function SourceDisclosure({ summary }: { summary: AirSummary }) {
           }}
         >
           <div>
-            <dt className="text-tertiary">Data class</dt>
+            <dt className="text-tertiary">{t.sourceLabel} type</dt>
             <dd style={{ fontWeight: 600 }}>
-              {summary.source.data_kind.replaceAll('_', ' ')}
+              {getDataKindLabel(summary.source.data_kind)}
             </dd>
           </div>
           <div>
-            <dt className="text-tertiary">Spatial / temporal step</dt>
+            <dt className="text-tertiary">Coverage</dt>
             <dd style={{ fontWeight: 600 }}>
               {summary.source.grid_resolution_km
-                ? `~${summary.source.grid_resolution_km} km model grid`
-                : 'Coarse reference area'}
-              {summary.source.time_step_hours ? ` · ${summary.source.time_step_hours}h base run` : ''}
+                ? `~${summary.source.grid_resolution_km} km grid`
+                : 'Local station'}
+              {summary.source.time_step_hours ? ` · ${summary.source.time_step_hours}h steps` : ''}
             </dd>
           </div>
           <div>
@@ -144,7 +173,7 @@ export function SourceDisclosure({ summary }: { summary: AirSummary }) {
             </dd>
           </div>
           <div>
-            <dt className="text-tertiary">Retrieved at</dt>
+            <dt className="text-tertiary">{t.lastUpdated}</dt>
             <dd className="tabular" style={{ fontWeight: 600 }}>
               {formatIstTimestamp(summary.retrieved_at)} ({freshness.ageText})
             </dd>
@@ -168,7 +197,7 @@ export function SourceDisclosure({ summary }: { summary: AirSummary }) {
               className="text-action"
               style={{ paddingLeft: 0 }}
             >
-              Inspect upstream source documentation
+              View source documentation
               <Icon name="arrowRight" size={14} />
             </a>
           </div>
@@ -242,10 +271,10 @@ export function ActionCard({
         </span>
         <span className="meta-pill">
           {action.cost_band === 'no_cost'
-            ? 'No cost'
+            ? 'Free'
             : action.cost_band === 'low_cost'
               ? 'Low cost'
-              : 'Flexible budget'}
+              : 'Any budget'}
         </span>
         {notFeasibleReason && (
           <span className="meta-pill">
@@ -257,13 +286,13 @@ export function ActionCard({
       <div className="action-controls">
         <details className="evidence-disclosure">
           <summary>
-            Evidence &amp; limitations ({citations.length}{' '}
+            Evidence & limitations ({citations.length}{' '}
             {citations.length === 1 ? 'source' : 'sources'})
           </summary>
           <div className="evidence-drawer">
             {action.limitations.length > 0 && (
               <div>
-                <strong>Important caveats:</strong>{' '}
+                <strong>Important notes:</strong>{' '}
                 {action.limitations.join(' ')}
               </div>
             )}
@@ -281,7 +310,7 @@ export function ActionCard({
                     </div>
                     <span>{cit.keyFinding}</span>
                     <a href={cit.url} target="_blank" rel="noopener noreferrer">
-                      Open source reference
+                      View source
                     </a>
                   </li>
                 ))}
@@ -295,11 +324,11 @@ export function ActionCard({
             type="button"
             className={`btn btn--sm ${completed ? 'btn--primary' : 'btn--secondary'}`}
             aria-pressed={completed}
-            aria-label={`${completed ? 'Mark not completed' : 'Mark completed'}: ${action.title}`}
+            aria-label={`${completed ? 'Mark not done' : 'Mark done'}: ${action.title}`}
             onClick={() => onToggleDone(action.id)}
           >
             <Icon name="check" size={14} />
-            <span>{completed ? 'Completed' : 'Mark done'}</span>
+            <span>{completed ? 'Done' : 'Mark done'}</span>
           </button>
 
           {!compact && onMarkNotFeasible && (
@@ -321,7 +350,7 @@ export function ActionCard({
           style={{ padding: 'var(--space-3)', display: 'grid', gap: '8px' }}
         >
           <span style={{ fontSize: 'var(--text-caption)', fontWeight: 650 }}>
-            Why is this step impractical today? (Helps keep guidance realistic)
+            Why is this step impractical today?
           </span>
           <div className="choice-grid">
             {REASON_OPTIONS.map((opt) => (

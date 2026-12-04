@@ -3,8 +3,10 @@ import * as maplibregl from 'maplibre-gl';
 import mapLibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Map as MapLibreMap, Marker } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { useTheme } from '../app/ThemeContext';
 import { api, isLiveConfigured } from '../api';
 import { formatIstTimestamp, formatPollutantValue, POLLUTANT_META } from '../domain/airQuality';
+import { Icon } from './Icon';
 import type { City, DeviceSavedPlace, MapCluster, MapStationItem, PollutantCode } from '../types';
 
 type ProviderFilter = 'all' | MapStationItem['provider'];
@@ -155,6 +157,9 @@ export function IndiaAirshedMap({
   compact?: boolean;
   refreshKey?: number;
 }) {
+  const { t } = useTheme();
+  // t is used in JSX for aria-labels and button text
+  void t;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Marker[]>([]);
@@ -164,6 +169,13 @@ export function IndiaAirshedMap({
   const [stationNote, setStationNote] = useState('');
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all');
   const [pollutantFilter, setPollutantFilter] = useState<PollutantFilter>('all');
+  const [showTouchControls, setShowTouchControls] = useState(false);
+
+  // Detect touch device
+  useEffect(() => {
+    const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    setShowTouchControls(hasTouch);
+  }, []);
 
   useEffect(() => {
     if (import.meta.env.MODE === 'test') {
@@ -180,8 +192,13 @@ export function IndiaAirshedMap({
       center: [selectedCity.longitude, selectedCity.latitude],
       zoom: compact ? 5.5 : 5,
       attributionControl: false,
+      touchPitch: false,
+      touchZoomRotate: true,
+      dragPan: true,
+      dragRotate: false,
+      boxZoom: false,
     });
-    map.addControl(new maplibregl.NavigationControl({ showZoom: true, showCompass: true }), 'top-right');
+    map.addControl(new maplibregl.NavigationControl({ showZoom: true, showCompass: !compact }), 'top-right');
     map.addControl(
       new maplibregl.AttributionControl({
         customAttribution:
@@ -360,15 +377,15 @@ export function IndiaAirshedMap({
 
       <div className="map-toolbar" aria-label="Station map filters">
         <label className="map-filter-control">
-          <span>Provider</span>
+          <span>Source</span>
           <select
             value={providerFilter}
             onChange={(event) => setProviderFilter(event.target.value as ProviderFilter)}
-            aria-label="Filter station map by provider"
+            aria-label="Filter stations by source"
           >
-            <option value="all">All verified sources</option>
-            <option value="cpcb_ogd">CPCB / data.gov.in</option>
-            <option value="openaq_v3">OpenAQ v3</option>
+            <option value="all">All sources</option>
+            <option value="cpcb_ogd">Government (CPCB)</option>
+            <option value="openaq_v3">OpenAQ sensors</option>
           </select>
         </label>
         <label className="map-filter-control">
@@ -376,9 +393,9 @@ export function IndiaAirshedMap({
           <select
             value={pollutantFilter}
             onChange={(event) => setPollutantFilter(event.target.value as PollutantFilter)}
-            aria-label="Filter station map by pollutant"
+            aria-label="Filter stations by pollutant"
           >
-            <option value="all">Any reported pollutant</option>
+            <option value="all">Any pollutant</option>
             <option value="pm2_5">PM2.5</option>
             <option value="pm10">PM10</option>
             <option value="no2">NO₂</option>
@@ -397,18 +414,58 @@ export function IndiaAirshedMap({
       <div
         ref={containerRef}
         role="region"
-        aria-label={`Interactive air-quality map centered on ${selectedCity.city}`}
+        aria-label={`Air quality map centered on ${selectedCity.city}`}
         className={`map-viewport ${compact ? 'map-viewport--compact' : ''}`}
       />
+
+      {/* Touch-friendly zoom controls for mobile */}
+      {showTouchControls && !compact && (
+        <div className="map-touch-controls" aria-label="Map zoom controls">
+          <button
+            type="button"
+            className="map-touch-btn"
+            onClick={() => mapRef.current?.zoomIn()}
+            aria-label="Zoom in"
+          >
+            <Icon name="plus" size={20} />
+          </button>
+          <button
+            type="button"
+            className="map-touch-btn"
+            onClick={() => mapRef.current?.zoomOut()}
+            aria-label="Zoom out"
+          >
+            <Icon name="minus" size={20} />
+          </button>
+          <button
+            type="button"
+            className="map-touch-btn"
+            onClick={() => {
+              const map = mapRef.current;
+              if (map) {
+                map.flyTo({
+                  center: [selectedCity.longitude, selectedCity.latitude],
+                  zoom: 5.5,
+                  duration: 500,
+                });
+              }
+            }}
+            aria-label="Recenter map"
+          >
+            <Icon name="target" size={20} />
+          </button>
+        </div>
+      )}
+
       <div className="map-live-feedback">
         {loading && (
           <span className="text-secondary" role="status">
-            Loading verified station markers…
+            Loading stations…
           </span>
         )}
         {!loading && error && (
           <span role="alert" className="field-error">
-            Station markers could not load: {error}
+            Could not load stations: {error}
           </span>
         )}
         {!error && stationNote && (

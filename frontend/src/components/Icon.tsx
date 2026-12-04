@@ -21,7 +21,13 @@ export type IconName =
   | 'user'
   | 'download'
   | 'trash'
-  | 'clock';
+  | 'clock'
+  | 'sliders'
+  | 'chevronUp'
+  | 'chevronDown'
+  | 'plus'
+  | 'minus'
+  | 'target';
 
 const PATHS: Record<IconName, string> = {
   leaf: 'M20 4c-8 0-14 4-14 11a5 5 0 0 0 5 5c7 0 11-6 9-16ZM4 21c3-6 7-9 13-13',
@@ -48,6 +54,12 @@ const PATHS: Record<IconName, string> = {
   download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
   trash: 'M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6h12Z',
   clock: 'M12 7v5l3 2m7-2a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+  sliders: 'M4 4h16M4 12h16M4 20h16M18 4v16M6 4v16',
+  chevronUp: 'M18 15 12 9 6 15',
+  chevronDown: 'M6 9l6 6 6-6',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  target: 'M12 2a10 10 0 0 1 10 10A10 10 0 0 1 2 12a10 10 0 0 1 10-10zM12 6a6 6 0 0 1 6 6A6 6 0 0 1 6 12a6 6 0 0 1 6-6zM12 9a3 3 0 0 1 3 3A3 3 0 0 1 9 15a3 3 0 0 1-3-3z',
 };
 
 export function Icon({

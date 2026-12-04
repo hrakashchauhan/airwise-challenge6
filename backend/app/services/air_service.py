@@ -47,6 +47,7 @@ def cpcb_record_to_map_station(rec: CpcbStationRecord) -> MapStationItem:
                     value=reading.value,
                     unit=reading.unit,
                     averaging_period=reading.averaging_period,
+                    valid_time=reading.observed_at,
                     quality_note="suspect" if reading.anomaly_flag else None,
                 )
             )
@@ -109,6 +110,7 @@ def openaq_record_to_map_station(rec: OpenAQLocationRecord) -> MapStationItem:
             "delayed": "reading_delayed",
             "stale": "reading_stale",
             "unknown": "reading_time_unknown",
+            "future": "reading_timestamp_in_future",
         }
         notes = [quality_notes[reading_freshness]] if reading_freshness in quality_notes else []
         if not rec.is_monitor:

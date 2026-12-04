@@ -6,6 +6,8 @@ import { ErrorBoundary } from '../app/ErrorBoundary';
 import { RouterProvider, useRouter } from '../app/router';
 import { ThemeProvider } from '../app/ThemeContext';
 import { TodayPage } from '../pages/TodayPage';
+import { LocalLearningPage } from '../pages/LocalLearningPage';
+import { SavedAlertsPage } from '../pages/SavedAlertsPage';
 
 const ExploreMapPage = lazy(() =>
   import('../pages/ExploreMapPage').then((m) => ({ default: m.ExploreMapPage })),
@@ -15,12 +17,6 @@ const PlanPage = lazy(() =>
 );
 const TrendsHistoryPage = lazy(() =>
   import('../pages/TrendsHistoryPage').then((m) => ({ default: m.TrendsHistoryPage })),
-);
-const LocalLearningPage = lazy(() =>
-  import('../pages/LocalLearningPage').then((m) => ({ default: m.LocalLearningPage })),
-);
-const SavedAlertsPage = lazy(() =>
-  import('../pages/SavedAlertsPage').then((m) => ({ default: m.SavedAlertsPage })),
 );
 const SettingsPage = lazy(() =>
   import('../pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
@@ -53,11 +49,12 @@ function ActiveRouteView() {
         return <PlanPage />;
       case 'trends':
         return <TrendsHistoryPage />;
-      case 'learning':
-        return <LocalLearningPage />;
       case 'saved':
+        return <SavedAlertsPage />;
       case 'alerts':
         return <SavedAlertsPage />;
+      case 'learning':
+        return <LocalLearningPage />;
       case 'settings':
         return <SettingsPage />;
       case 'auth-login':

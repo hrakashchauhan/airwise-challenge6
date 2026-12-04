@@ -275,13 +275,13 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     expect(pwField).toHaveAttribute('type', 'text');
 
     await userEvent.type(screen.getByLabelText(/Display name/i), 'Akash');
-    await userEvent.type(screen.getByLabelText('Email address'), 'tester@example.com');
+    await userEvent.type(screen.getByLabelText('Email'), 'tester@example.com');
     await userEvent.type(pwField, 'Str0ngPass!');
     await userEvent.type(screen.getByLabelText('Confirm password'), 'Str0ngPass!');
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
 
     expect(authMocks.signUp).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/Verification pending/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Check your email for a confirmation link before signing in/i)).toBeInTheDocument();
 
     // Google OAuth PKCE initiation
     await userEvent.click(screen.getByRole('button', { name: /Continue with Google/i }));
@@ -289,12 +289,12 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
 
     // Forgot password generic confirmation
     await userEvent.click(screen.getByRole('tab', { name: 'Forgot password' }));
-    const resetEmailInput = screen.getByLabelText('Email address');
+    const resetEmailInput = screen.getByLabelText('Email');
     await userEvent.clear(resetEmailInput);
     await userEvent.type(resetEmailInput, 'tester@example.com');
     await userEvent.click(screen.getByRole('button', { name: 'Send reset link' }));
     expect(authMocks.resetPasswordForEmail).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/password reset link has been sent/i)).toBeInTheDocument();
+    expect(await screen.findByText(/If that email has an account, a reset link was sent/i)).toBeInTheDocument();
 
     // Switching back to Create account clears sensitive transient password fields
     await userEvent.click(screen.getByRole('tab', { name: 'Create account' }));
@@ -307,7 +307,7 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     window.history.replaceState(null, '', '/auth/login');
     render(<App />);
 
-    expect(await screen.findByLabelText('Email address')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Email')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Continue with Google/i })).not.toBeInTheDocument();
     expect(authMocks.signInWithOAuth).not.toHaveBeenCalled();
 
@@ -325,10 +325,10 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
 
     expect(
       await screen.findByRole('heading', {
-        name: /This verification or recovery link has expired/i,
+        name: /Link expired or invalid/i,
       }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Request a new reset link/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Get a new link/i })).toBeInTheDocument();
   });
 
   it('hydrates profile, cloud history, and 7-day report with Bearer token, sanitizes unsafe returnTo, and wipes state on logout (AUTH-02, AUTH-07, AUTH-08)', async () => {
@@ -340,9 +340,9 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     window.history.replaceState(null, '', '/auth/login?returnTo=https://evil.example.com');
 
     render(<App />);
-    await userEvent.type(await screen.findByLabelText('Email address'), 'asha@example.com');
+    await userEvent.type(await screen.findByLabelText('Email'), 'asha@example.com');
     await userEvent.type(screen.getByLabelText('Password'), 'Str0ngPass!');
-    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 
     await act(async () => {
       authMocks.authCallback?.('SIGNED_IN', {
@@ -355,7 +355,7 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     expect(window.location.pathname).toBe('/');
 
     // Open Settings to verify profile + opt-in import
-    await userEvent.click(screen.getByRole('link', { name: /Account, preferences, and settings/i }));
+    await userEvent.click(screen.getByRole('link', { name: /Account and settings/i }));
     expect(await screen.findByText('asha@example.com')).toBeInTheDocument();
     expect(
       fetchedUrls.some(
@@ -378,7 +378,7 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     expect(screen.getByText('28.6%')).toBeInTheDocument();
 
     // Sign out clears cloud state immediately
-    await userEvent.click(screen.getByRole('link', { name: /Account, preferences, and settings/i }));
+    await userEvent.click(screen.getByRole('link', { name: /Account and settings/i }));
     await userEvent.click(screen.getByRole('button', { name: 'Log out' }));
     expect(authMocks.signOut).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Guest on this device')).toBeInTheDocument();
@@ -492,13 +492,13 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     window.history.replaceState(null, '', '/auth/signup');
     render(<App />);
 
-    await userEvent.type(await screen.findByLabelText('Email address'), 'not-an-email');
+    await userEvent.type(await screen.findByLabelText('Email'), 'not-an-email');
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
     expect(screen.getByRole('alert')).toHaveTextContent(/valid email address/i);
     expect(authMocks.signUp).not.toHaveBeenCalled();
 
-    await userEvent.clear(screen.getByLabelText('Email address'));
-    await userEvent.type(screen.getByLabelText('Email address'), 'user@example.com');
+    await userEvent.clear(screen.getByLabelText('Email'));
+    await userEvent.type(screen.getByLabelText('Email'), 'user@example.com');
     await userEvent.type(screen.getByLabelText('Password'), 'Password123!');
     await userEvent.type(screen.getByLabelText('Confirm password'), 'Different123!');
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
@@ -701,7 +701,7 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
     render(<App />);
     await userEvent.type(await screen.findByLabelText('Email address'), 'asha@example.com');
     await userEvent.type(screen.getByLabelText('Password'), 'WrongPass123');
-    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid login credentials');
 
     authMocks.signInWithPassword.mockResolvedValueOnce({
@@ -709,7 +709,7 @@ describe('AIRWISE Phase 1 Supabase Auth, Google OAuth PKCE & FastAPI cloud flows
       error: null,
     });
     await userEvent.type(screen.getByLabelText('Password'), 'Str0ngPass!');
-    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(window.location.pathname).toBe('/plan');
   });
 

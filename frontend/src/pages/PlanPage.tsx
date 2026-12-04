@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useAir } from '../app/AirContext';
 import { useAuth } from '../app/AuthContext';
 import { RouteLink } from '../app/router';
@@ -16,60 +17,60 @@ import type {
 const PERSONA_OPTIONS: { value: PersonaCode; label: string }[] = [
   { value: 'resident', label: 'General resident' },
   { value: 'student_commuter', label: 'Student / commuter' },
-  { value: 'outdoor_worker', label: 'Outdoor worker / vendor' },
+  { value: 'outdoor_worker', label: 'Outdoor worker' },
   { value: 'caregiver', label: 'Parent / caregiver' },
   { value: 'household_cook', label: 'Household cook' },
   { value: 'older_adult', label: 'Older adult' },
 ];
 
 const BUDGET_OPTIONS: { value: BudgetCode; label: string }[] = [
-  { value: 'no_cost', label: 'No-cost steps only' },
+  { value: 'no_cost', label: 'Free options only' },
   { value: 'low_cost', label: 'Low-cost options' },
-  { value: 'flexible', label: 'Flexible budget' },
+  { value: 'flexible', label: 'Any budget' },
 ];
 
 const TIME_OPTIONS: { value: TimeOfDay | ''; label: string }[] = [
   { value: '', label: 'Any time today' },
-  { value: 'morning', label: 'Morning (rush / inversion)' },
+  { value: 'morning', label: 'Morning' },
   { value: 'midday', label: 'Midday' },
-  { value: 'evening', label: 'Evening commute / cooking' },
-  { value: 'night', label: 'Night / sleep' },
+  { value: 'evening', label: 'Evening' },
+  { value: 'night', label: 'Night' },
 ];
 
 const ROUTINE_CHIPS: { value: RoutineActivity; label: string }[] = [
   { value: 'home', label: 'At home' },
   { value: 'commute', label: 'Daily commute' },
-  { value: 'outdoor_work', label: 'Outdoor shift' },
+  { value: 'outdoor_work', label: 'Outdoor work' },
   { value: 'school', label: 'School / campus' },
-  { value: 'cooking', label: 'Kitchen cooking' },
-  { value: 'exercise', label: 'Walk / outdoor exercise' },
-  { value: 'caregiving', label: 'Family caregiving' },
+  { value: 'cooking', label: 'Cooking' },
+  { value: 'exercise', label: 'Walk / exercise' },
+  { value: 'caregiving', label: 'Caregiving' },
 ];
 
 const GOAL_CHIPS: { value: GoalCode; label: string }[] = [
-  { value: 'general_awareness', label: 'Practical awareness' },
-  { value: 'safe_commute', label: 'Lower-smoke commute' },
-  { value: 'cleaner_cooking', label: 'Cleaner kitchen air' },
-  { value: 'protect_children', label: 'Caregiving routines' },
-  { value: 'outdoor_fitness', label: 'Pace outdoor exertion' },
-  { value: 'reduce_dust', label: 'Reduce household dust' },
+  { value: 'general_awareness', label: 'General awareness' },
+  { value: 'safe_commute', label: 'Safer commute' },
+  { value: 'cleaner_cooking', label: 'Cleaner cooking air' },
+  { value: 'protect_children', label: 'Protect children' },
+  { value: 'outdoor_fitness', label: 'Outdoor fitness' },
+  { value: 'reduce_dust', label: 'Reduce dust' },
 ];
 
 const INDOOR_QUESTIONS: [keyof IndoorContextState, string, string][] = [
   [
     'cooking_or_combustion_present',
-    'Cooking or combustion indoors',
-    'Cooking flame, biomass stove, incense, mosquito coils, or other indoor burning.',
+    'Cooking or burning indoors',
+    'Cooking flame, stove, incense, mosquito coils, or other indoor burning.',
   ],
   [
     'visible_smoke',
-    'Visible smoke is present',
-    'Smoke accumulating indoors indicates an active indoor source that needs priority attention.',
+    'Visible smoke indoors',
+    'Smoke accumulating indoors indicates an active source that needs priority attention.',
   ],
   [
     'ventilation_limited',
-    'Ventilation is limited',
-    'Windows face heavy road traffic, cannot be opened safely, or there is no kitchen exhaust.',
+    'Limited ventilation',
+    'Windows face heavy traffic, cannot be opened safely, or no kitchen exhaust.',
   ],
 ];
 
@@ -99,6 +100,8 @@ export function PlanPage() {
     saveCurrentDailyPlan,
   } = useAir();
 
+  const [showConfig, setShowConfig] = useState(false);
+
   const planHasAirData = ['observation', 'forecast', 'model_estimate'].includes(plan.record_type);
   const isUnavailable =
     (summary.record_type === 'unknown' || summary.quality_status === 'unavailable') && !planHasAirData;
@@ -111,53 +114,126 @@ export function PlanPage() {
     setIndoor({ ...indoor, [key]: !indoor[key] });
   };
 
+  // Status messages with plain language
+  const statusMessages = [
+    isUnavailable && {
+      type: 'info' as const,
+      title: 'No live reading',
+      description: 'General guidance — no current air-quality data for this location.',
+    },
+    isStale && {
+      type: 'warning' as const,
+      title: 'Data may be outdated',
+      description: 'Check the timestamp before relying on this plan.',
+    },
+    hasConflict && {
+      type: 'warning' as const,
+      title: 'Sources differ',
+      description: 'Station and forecast show different levels. Plan uses the more concerning reading.',
+    },
+  ].filter(Boolean) as Array<{ type: 'info' | 'warning'; title: string; description: string }>;
+
   return (
     <div className="page-stack">
-      {isUnavailable && (
-        <div className="status-banner status-banner--warning" role="status">
+      {statusMessages.map((msg, idx) => (
+        <div key={idx} className={`status-banner status-banner--${msg.type}`} role="status">
           <div className="status-banner-main">
-            <Icon name="info" size={18} />
-            <span><strong>No current environmental reading.</strong> These are general preparedness steps, not location-triggered advice.</span>
+            <Icon name={msg.type === 'warning' ? 'alert' : 'info'} size={18} />
+            <div>
+              <strong>{msg.title}</strong>
+              <span style={{ marginLeft: '8px' }}>{msg.description}</span>
+            </div>
           </div>
         </div>
-      )}
-      {isStale && (
-        <div className="status-banner status-banner--warning" role="status">
-          <div className="status-banner-main">
-            <Icon name="alert" size={18} />
-            <span><strong>Stale evidence.</strong> Recheck the source timestamp before relying on this plan for today.</span>
-          </div>
-        </div>
-      )}
-      {hasConflict && (
-        <div className="status-banner status-banner--warning" role="status">
-          <div className="status-banner-main">
-            <Icon name="alert" size={18} />
-            <span><strong>Sources differ.</strong> Plan steps remain conditional and should not treat a regional model or lower value as current street-level safety.</span>
-          </div>
-        </div>
-      )}
+      ))}
+
       <div className="section-header" style={{ marginBottom: 0 }}>
         <div className="section-header-copy">
-          <span className="eyebrow">DETERMINISTIC DAILY PLANNING</span>
-          <h1>
-            {t.planHeadingPrefix} {city.city}
-          </h1>
+          <span className="eyebrow">DAILY PLAN</span>
+          <h1>{t.planHeadingPrefix} {city.city}</h1>
           <p>
-            Recommendations are selected by reviewed deterministic rules ({plan.rule_version}),
-            respecting livelihood constraints, household smoke, and budget—never medical claims.
+            Based on your routine, budget, and current air conditions. Not medical advice.
           </p>
         </div>
         <ProvenanceBadge summary={summary} />
       </div>
 
-      {/* Routine, Goal, Time & Budget Controls */}
-      <section className="surface" aria-labelledby="routine-config-heading">
-        <div style={{ display: 'grid', gap: 'var(--space-5)' }}>
-          <h2 id="routine-config-heading" style={{ fontSize: 'var(--text-h3)' }}>
-            1. Your routine &amp; constraints
-          </h2>
+      {/* Primary: Recommendations first */}
+      <section className="surface" aria-labelledby="recommended-steps-heading">
+        <div className="section-header">
+          <div className="section-header-copy">
+            <span className="eyebrow">YOUR RECOMMENDATIONS</span>
+            <h2 id="recommended-steps-heading">Recommended steps for today</h2>
+            <p>
+              {plan.record_type === 'forecast'
+                ? 'Based on 24-hour forecast. Check local readings for current conditions.'
+                : isUnavailable
+                  ? 'General preparedness — no live reading available.'
+                  : 'Based on current local air quality and your profile.'}
+            </p>
+          </div>
 
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() => void saveCurrentDailyPlan()}
+            >
+              <Icon name="check" size={14} />
+              <span>{user ? 'Save plan' : 'Save plan (sign in to sync)'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => setShowConfig(!showConfig)}
+              aria-expanded={showConfig}
+            >
+              <Icon name="sliders" size={14} />
+              <span>{showConfig ? 'Hide settings' : 'Customize plan'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="action-list">
+          {plan.actions.map((action, idx) => (
+            <ActionCard
+              key={action.id}
+              action={action}
+              index={idx}
+              completed={doneActionIds.includes(action.id)}
+              notFeasibleReason={notFeasibleReasons[action.id]}
+              onToggleDone={toggleActionDone}
+              onMarkNotFeasible={markActionNotFeasible}
+            />
+          ))}
+          {plan.actions.length === 0 && (
+            <p className="text-secondary">No recommendations for this configuration.</p>
+          )}
+        </div>
+
+        {plan.limitations.length > 0 && (
+          <details className="limitations-disclosure">
+            <summary>Limitations & notes</summary>
+            <ul className="disclosure-list">
+              {plan.limitations.map((lim, i) => <li key={i}>{lim}</li>)}
+            </ul>
+          </details>
+        )}
+      </section>
+
+      {/* Secondary: Configuration - collapsible */}
+      <details className="surface" open={showConfig}>
+        <summary style={{ cursor: 'pointer', listStyle: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+          <div style={{ display: 'grid', gap: '4px' }}>
+            <span className="eyebrow">
+              <Icon name="sliders" size={14} /> PLAN SETTINGS
+            </span>
+            <h2 style={{ fontSize: 'var(--text-h3)' }}>Customize your plan</h2>
+          </div>
+          <Icon name={showConfig ? 'chevronUp' : 'chevronDown'} size={16} />
+        </summary>
+
+        <div style={{ display: 'grid', gap: 'var(--space-5)', marginTop: 'var(--space-4)' }}>
           <div className="planner-controls-grid">
             <div className="field">
               <label className="field-label" htmlFor="plan-persona-select">
@@ -197,7 +273,7 @@ export function PlanPage() {
 
             <div className="field">
               <label className="field-label" htmlFor="plan-time-select">
-                Planned activity window
+                Planned activity time
               </label>
               <select
                 id="plan-time-select"
@@ -217,7 +293,7 @@ export function PlanPage() {
           </div>
 
           <div style={{ display: 'grid', gap: 'var(--space-2)' }}>
-            <span className="field-label">Active routines today</span>
+            <span className="field-label">Your routines today</span>
             <div className="choice-grid" role="group" aria-label="Active routines">
               {ROUTINE_CHIPS.map((chip) => {
                 const active = routines.includes(chip.value);
@@ -256,75 +332,25 @@ export function PlanPage() {
             </div>
           </div>
         </div>
-      </section>
+      </details>
 
-      {/* Recommended Actions */}
-      <section className="surface" aria-labelledby="recommended-steps-heading">
-        <div className="section-header">
-          <div className="section-header-copy">
-            <span className="eyebrow">RECOMMENDED STEPS</span>
-            <h2 id="recommended-steps-heading">2. Evidence-backed actions</h2>
-            <p>
-              {plan.record_type === 'forecast'
-                ? 'Precautions use the backend’s next-24-hour CAMS forecast and show the predicted higher-exposure window. It is a regional model, not an official CPCB AQI.'
-                : isUnavailable
-                  ? 'Showing general preparedness guidance because no verified current reading or forecast is available.'
-                  : 'Each card lists its timing, effort, cost band, limitations, and primary-source citations.'}
-            </p>
+      {/* Indoor Air Check - collapsible */}
+      <details id="indoor" className="surface" open>
+        <summary style={{ cursor: 'pointer', listStyle: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+          <div style={{ display: 'grid', gap: '4px' }}>
+            <span className="eyebrow">
+              <Icon name="home" size={14} /> INDOOR AIR
+            </span>
+            <h2 style={{ fontSize: 'var(--text-h3)' }}>{t.planIndoorHeading}</h2>
           </div>
+          <Icon name="chevronDown" size={16} />
+        </summary>
 
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm"
-              onClick={() => void saveCurrentDailyPlan()}
-            >
-              <Icon name="check" size={14} />
-              <span>{user ? 'Save plan snapshot' : 'Save plan (requires sign-in)'}</span>
-            </button>
-          </div>
-        </div>
+        <div style={{ display: 'grid', gap: 'var(--space-4)', marginTop: 'var(--space-4)' }}>
+          <p className="text-secondary" style={{ fontSize: 'var(--text-body-sm)' }}>
+            This checklist doesn't measure indoor air. Your answers adjust the plan above.
+          </p>
 
-        <div className="action-list">
-          {plan.actions.map((action, idx) => (
-            <ActionCard
-              key={action.id}
-              action={action}
-              index={idx}
-              completed={doneActionIds.includes(action.id)}
-              notFeasibleReason={notFeasibleReasons[action.id]}
-              onToggleDone={toggleActionDone}
-              onMarkNotFeasible={markActionNotFeasible}
-            />
-          ))}
-          {plan.actions.length === 0 && (
-            <p className="text-secondary">No actions returned for this configuration.</p>
-          )}
-        </div>
-
-        {plan.limitations.length > 0 && (
-          <ul className="disclosure-list" style={{ marginTop: 'var(--space-4)' }}>
-            {plan.limitations.map((lim, i) => (
-              <li key={i}>{lim}</li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {/* Household Indoor Air Studio (#indoor anchor supported) */}
-      <section id="indoor" className="surface" aria-labelledby="indoor-studio-heading">
-        <div className="section-header">
-          <div className="section-header-copy">
-            <span className="eyebrow">HOUSEHOLD CONTEXT</span>
-            <h2 id="indoor-studio-heading">{t.planIndoorHeading}</h2>
-            <p>
-              This checklist does not measure indoor air. Your answers adjust the daily plan above
-              and frame conditional ventilation considerations.
-            </p>
-          </div>
-        </div>
-
-        <div className="indoor-studio-grid">
           <div style={{ display: 'grid', gap: 'var(--space-3)' }}>
             {INDOOR_QUESTIONS.map(([key, title, desc]) => (
               <label key={key} className="check-item">
@@ -343,7 +369,7 @@ export function PlanPage() {
 
           <aside className="indoor-outcome-card" aria-live="polite">
             <span className="eyebrow">
-              <Icon name="home" size={14} /> CONDITIONAL GUIDANCE
+              <Icon name="home" size={14} /> GUIDANCE
             </span>
             <h3 style={{ fontSize: 'var(--text-h2)' }}>
               {indoor.visible_smoke
@@ -354,10 +380,10 @@ export function PlanPage() {
             </h3>
             <p style={{ fontSize: 'var(--text-body-sm)', color: 'var(--color-text-secondary)' }}>
               {indoor.visible_smoke
-                ? 'If safe to do so, reduce or stop the active smoke source and keep household members—especially children and older adults—away from the plume. Never seal a smoky room completely.'
+                ? 'If safe, reduce or stop the active smoke source. Keep household members away from the plume. Never seal a smoky room completely.'
                 : indoor.cooking_or_combustion_present
-                  ? 'Use lids while cooking, avoid unnecessary incense or coil smoke, and vent kitchen fumes briefly away from heavy roadside traffic even if ambient haze is elevated.'
-                  : 'There is no universal open-or-close window rule. Weigh outdoor haze peaks, road dust, heat comfort, and indoor cooking fumes together.'}
+                  ? 'Use lids while cooking, avoid unnecessary incense or coil smoke, and vent kitchen fumes briefly even if outdoor air is hazy.'
+                  : 'There is no universal open-or-close window rule. Weigh outdoor haze, road dust, heat comfort, and indoor cooking fumes together.'}
             </p>
 
             <div className="status-banner status-banner--warning" style={{ padding: '10px 12px' }}>
@@ -368,13 +394,12 @@ export function PlanPage() {
             </div>
 
             <span className="text-tertiary" style={{ fontSize: 'var(--text-caption)' }}>
-              AIRWISE does not recommend unverified air-purifier brands, houseplants, or DIY claims
-              as PM2.5 substitutes.{' '}
-              {!user && <RouteLink to="/settings">Save default preferences in Settings.</RouteLink>}
+              AIRWISE doesn't recommend specific purifier brands, plants, or DIY fixes as PM2.5 substitutes.{' '}
+              {!user && <RouteLink to="/settings">Save preferences in Settings.</RouteLink>}
             </span>
           </aside>
         </div>
-      </section>
+      </details>
     </div>
   );
 }

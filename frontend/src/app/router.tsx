@@ -16,9 +16,9 @@ export type CanonicalRoute =
   | 'explore'
   | 'plan'
   | 'trends'
-  | 'learning'
   | 'saved'
   | 'alerts'
+  | 'learning'
   | 'settings'
   | 'auth-login'
   | 'auth-signup'
@@ -34,18 +34,18 @@ export type LocationState = {
 };
 
 const ROUTE_TITLES: Record<CanonicalRoute, string> = {
-  today: "AIRWISE — Today's Air Context",
-  explore: 'Explore Locations & Airshed Map — AIRWISE',
-  plan: 'Daily Plan & Household Air — AIRWISE',
-  trends: 'Forecast Trajectory & Saved History — AIRWISE',
-  learning: 'Local Learning - AIRWISE',
+  today: "AIRWISE — Today's Air",
+  explore: 'Find Places — AIRWISE',
+  plan: 'My Plan — AIRWISE',
+  trends: 'History — AIRWISE',
   saved: 'Saved Places — AIRWISE',
-  alerts: 'Alerts & Notification Status — AIRWISE',
-  settings: 'Account, Appearance & Privacy — AIRWISE',
+  alerts: 'Alerts - AIRWISE',
+  learning: 'Learn - AIRWISE',
+  settings: 'Settings — AIRWISE',
   'auth-login': 'Sign In — AIRWISE',
   'auth-signup': 'Create Account — AIRWISE',
   'auth-forgot': 'Reset Password — AIRWISE',
-  'auth-reset': 'Choose New Password — AIRWISE',
+  'auth-reset': 'New Password — AIRWISE',
   'auth-callback': 'Completing Sign-In — AIRWISE',
 };
 
@@ -63,13 +63,13 @@ export function resolveCanonicalRoute(pathname: string): CanonicalRoute {
     case '/trends':
     case '/history':
       return 'trends';
-    case '/learning':
-    case '/learn':
-      return 'learning';
     case '/saved':
       return 'saved';
     case '/alerts':
       return 'alerts';
+    case '/learning':
+    case '/learn':
+      return 'learning';
     case '/settings':
     case '/profile':
       return 'settings';

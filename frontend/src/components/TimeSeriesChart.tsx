@@ -326,7 +326,7 @@ export function TimeSeriesChart({
         <div className="data-table-wrap">
           <table className="data-table">
             <caption>
-              {title} — {meta.label} ({stats.unit}) · {sourceAttribution}
+              24-hour model forecast · {title} — {meta.label} ({stats.unit}) · {sourceAttribution}
             </caption>
             <thead>
               <tr>

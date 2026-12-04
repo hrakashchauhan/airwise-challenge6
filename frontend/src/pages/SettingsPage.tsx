@@ -1,8 +1,8 @@
 import { useState } from 'react';
+import { useTheme, type ThemePreference } from '../app/ThemeContext';
 import { useAir } from '../app/AirContext';
 import { useAuth } from '../app/AuthContext';
 import { RouteLink } from '../app/router';
-import { useTheme, type ThemePreference } from '../app/ThemeContext';
 import { Icon } from '../components/Icon';
 import { ConfirmDialog, PasswordField, SegmentedControl } from '../components/Primitives';
 import { formatIstTimestamp } from '../domain/airQuality';
@@ -56,7 +56,7 @@ export function SettingsPage() {
   const [deleteAccountError, setDeleteAccountError] = useState('');
   const [deleteAccountSuccess, setDeleteAccountSuccess] = useState('');
 
-  // Recovery password inline update if user landed on Settings in recovery mode
+  // Recovery password inline update
   const [newPassword, setNewPassword] = useState('');
   const [updatingPw, setUpdatingPw] = useState(false);
   const [pwStatus, setPwStatus] = useState('');
@@ -77,7 +77,7 @@ export function SettingsPage() {
         historyEnabled,
       });
       if (ok) {
-        setProfileSavedMsg('Profile and preferences saved to your account.');
+        setProfileSavedMsg('Profile and preferences saved.');
         announce('Profile and preferences saved.');
       }
     } finally {
@@ -91,9 +91,7 @@ export function SettingsPage() {
     try {
       const count = await importLocalChecks(localSavedChecks);
       if (count !== null) {
-        setProfileSavedMsg(
-          `Imported ${count} device ${count === 1 ? 'check' : 'checks'} to your account.`,
-        );
+        setProfileSavedMsg(`Imported ${count} check${count === 1 ? '' : 's'} to your account.`);
       }
     } finally {
       setImporting(false);
@@ -141,7 +139,7 @@ export function SettingsPage() {
         setConfirmDeleteAccountOpen(false);
         setDeleteAccountSuccess('Your AIRWISE account and associated data were deleted.');
       } else {
-        setDeleteAccountError('The server could not confirm account deletion. Check the service message below and try again.');
+        setDeleteAccountError('Could not confirm deletion. Try again.');
       }
     } finally {
       setDeletingAccount(false);
@@ -153,7 +151,7 @@ export function SettingsPage() {
     setPwError('');
     setPwStatus('');
     if (newPassword.length < 8) {
-      setPwError('New password must be at least 8 characters.');
+      setPwError('Password must be at least 8 characters.');
       return;
     }
     const client = getSupabaseClient();
@@ -177,12 +175,12 @@ export function SettingsPage() {
     <div className="page-stack">
       <div className="section-header" style={{ marginBottom: 0 }}>
         <div className="section-header-copy">
-          <span className="eyebrow">{user ? 'YOUR ACCOUNT & SETTINGS' : 'GUEST PROFILE & SETTINGS'}</span>
+          <span className="eyebrow">{user ? 'ACCOUNT & SETTINGS' : 'GUEST SETTINGS'}</span>
           <h1>{t.settingsHeading}</h1>
           <p>
             {user
-              ? 'Manage your profile, appearance, planning defaults, and privacy controls. Internal account identifiers and tokens are never exposed.'
-              : 'Guest mode works without an account. AIRWISE never asks for medical diagnoses, phone numbers, or home addresses.'}
+              ? 'Manage your profile, appearance, planning defaults, and data.'
+              : 'Use AIRWISE without an account. No medical info, phone numbers, or addresses needed.'}
           </p>
         </div>
       </div>
@@ -191,27 +189,22 @@ export function SettingsPage() {
         {/* Group 1: Account & Identity */}
         <section className="settings-group" aria-labelledby="settings-account-heading">
           <div className="settings-group-header">
-            <span className="eyebrow">ACCOUNT &amp; IDENTITY</span>
+            <span className="eyebrow">ACCOUNT</span>
             <h2 id="settings-account-heading" style={{ fontSize: 'var(--text-h3)', marginTop: '4px' }}>
-              {user ? user.email || 'Signed-in account' : 'Guest on this device'}
+              {user ? user.email || 'Signed in' : 'Guest on this device'}
             </h2>
           </div>
 
           {!authConfigured ? (
             <div className="settings-row">
               <div className="settings-row-copy">
-                <strong>Cloud authentication not configured in this build</strong>
-                <span>
-                  Sign up, login, cloud sync, and account deletion aren’t available in this build
-                  because the verified authentication and account API aren’t configured.
-                </span>
+                <strong>Account sync not configured</strong>
+                <span>Sign in, cloud sync, and account deletion need a configured backend.</span>
               </div>
-              <span className="meta-pill">GUEST</span>
+              <span className="meta-pill">GUEST MODE</span>
             </div>
           ) : authLoading ? (
-            <div className="settings-row" aria-live="polite">
-              <span>Checking session status…</span>
-            </div>
+            <div className="settings-row" aria-live="polite"><span>Checking session…</span></div>
           ) : user ? (
             <>
               <div className="settings-row">
@@ -220,16 +213,12 @@ export function SettingsPage() {
                     {avatarInitial}
                   </span>
                   <div className="settings-row-copy">
-                    <strong>{displayName || user.email || 'Authenticated user'}</strong>
-                    <span>Signed in via Supabase Auth (PKCE + RLS protected).</span>
+                    <strong>{displayName || user.email || 'Signed in'}</strong>
+                    <span>Signed in with your managed account.</span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn--danger btn--sm"
-                  onClick={() => void handleSignOut()}
-                >
-                  Log out
+                <button type="button" className="btn btn--danger btn--sm" aria-label="Log out" onClick={() => void handleSignOut()}>
+                  Sign out
                 </button>
               </div>
 
@@ -244,7 +233,7 @@ export function SettingsPage() {
                     maxLength={80}
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Optional display name"
+                    placeholder="Optional name"
                   />
                 </div>
               </div>
@@ -258,18 +247,17 @@ export function SettingsPage() {
                     style={{ width: '18px', height: '18px', accentColor: 'var(--color-interactive-primary)' }}
                   />
                   <span className="settings-row-copy">
-                    <strong>Enable cloud history snapshots</strong>
-                    <span>Allow saving immutable air checks and daily plans under your account.</span>
+                    <strong>Save history to account</strong>
+                    <span>Keep checks and plans synced across devices.</span>
                   </span>
                 </label>
-
                 <button
                   type="button"
                   className="btn btn--primary btn--sm"
                   disabled={savingProfile}
                   onClick={() => void handleSaveProfile()}
                 >
-                  {savingProfile ? 'Saving…' : 'Save profile & preferences'}
+                  {savingProfile ? 'Saving…' : 'Save profile'}
                 </button>
               </div>
 
@@ -284,11 +272,8 @@ export function SettingsPage() {
               {localSavedChecks.length > 0 && (
                 <div className="settings-row">
                   <div className="settings-row-copy">
-                    <strong>Import guest checks from this browser</strong>
-                    <span>
-                      You have {localSavedChecks.length} local air{' '}
-                      {localSavedChecks.length === 1 ? 'check' : 'checks'} stored on this device.
-                    </span>
+                    <strong>Import checks from this browser</strong>
+                    <span>You have {localSavedChecks.length} saved check{localSavedChecks.length === 1 ? '' : 's'} on this device.</span>
                   </div>
                   <button
                     type="button"
@@ -304,7 +289,7 @@ export function SettingsPage() {
               {recoveryMode && (
                 <div className="settings-row" style={{ display: 'grid', gap: '12px' }}>
                   <PasswordField
-                    label="Set new password (recovery session)"
+                    label="New password (recovery)"
                     value={newPassword}
                     minLength={8}
                     autoComplete="new-password"
@@ -326,23 +311,26 @@ export function SettingsPage() {
               )}
             </>
           ) : (
+            <>
             <div className="settings-row">
               <div className="settings-row-copy">
-                <strong>Optional cloud sync</strong>
-                <span>
-                  Sign in or create an account to sync preferences, saved air checks, and 7/30-day
-                  reports across devices.
-                </span>
+                <strong>Guest mode</strong>
+                <span>Account sync not configured for this session. Sign in to sync across devices.</span>
+              </div>
+              <span className="meta-pill">DEVICE ONLY</span>
+            </div>
+            
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <strong>Optional: create an account</strong>
+                <span>Sync preferences, saved checks, and reports across devices.</span>
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <RouteLink to="/auth/login?returnTo=/settings" className="btn btn--primary btn--sm">
-                  Sign in
-                </RouteLink>
-                <RouteLink to="/auth/signup?returnTo=/settings" className="btn btn--secondary btn--sm">
-                  Create account
-                </RouteLink>
+                <RouteLink to="/auth/login?returnTo=/settings" className="btn btn--primary btn--sm">Sign in</RouteLink>
+                <RouteLink to="/auth/signup?returnTo=/settings" className="btn btn--secondary btn--sm">Create account</RouteLink>
               </div>
             </div>
+            </>
           )}
         </section>
 
@@ -351,14 +339,14 @@ export function SettingsPage() {
           <div className="settings-group-header">
             <span className="eyebrow">{t.settingsAppearanceEyebrow}</span>
             <h2 id="settings-appearance-heading" style={{ fontSize: 'var(--text-h3)', marginTop: '4px' }}>
-              Visual theme, language &amp; motion
+              Theme, language & motion
             </h2>
           </div>
 
           <div className="settings-row">
             <div className="settings-row-copy">
               <strong>{t.settingsThemeLabel}</strong>
-              <span>Choose Light, Dark, or follow your operating system preference automatically.</span>
+              <span>Light, Dark, or follow your system.</span>
             </div>
             <SegmentedControl<ThemePreference>
               label="Color appearance"
@@ -374,9 +362,7 @@ export function SettingsPage() {
 
           <div className="settings-row">
             <div className="settings-row-copy">
-              <label htmlFor="settings-locale">
-                <strong>{t.settingsLanguageLabel}</strong>
-              </label>
+              <label htmlFor="settings-locale"><strong>{t.settingsLanguageLabel}</strong></label>
               <span>{t.settingsLanguageHelp}</span>
             </div>
             <div style={{ minWidth: '200px' }}>
@@ -388,7 +374,7 @@ export function SettingsPage() {
                 onChange={(e) => {
                   const next = e.target.value === 'hi' ? 'hi' : 'en';
                   setLocale(next);
-                  announce(next === 'hi' ? 'इंटरफ़ेस भाषा हिन्दी चुनी गई।' : 'Interface language set to English.');
+                  announce(next === 'hi' ? 'इंटरफ़ेस भाषा हिन्दी चुनी गई।' : 'Language set to English.');
                 }}
               >
                 <option value="en">English (India)</option>
@@ -400,12 +386,10 @@ export function SettingsPage() {
           <div className="settings-row">
             <div className="settings-row-copy">
               <strong>Reduced motion</strong>
-              <span>
-                AIRWISE automatically honours your device’s Reduce Motion preference.
-              </span>
+              <span>AIRWISE follows your device's Reduce Motion setting.</span>
             </div>
             <span className="meta-pill">
-              {prefersReducedMotion ? 'Reduced motion active' : 'Standard subtle motion'}
+              {prefersReducedMotion ? 'Reduced motion on' : 'Standard motion'}
             </span>
           </div>
         </section>
@@ -415,21 +399,14 @@ export function SettingsPage() {
           <div className="settings-group-header">
             <span className="eyebrow">PLANNING DEFAULTS</span>
             <h2 id="settings-planning-heading" style={{ fontSize: 'var(--text-h3)', marginTop: '4px' }}>
-              Routine &amp; affordability profile
+              Your routine & budget
             </h2>
           </div>
 
           <div className="settings-row">
             <div className="field" style={{ flex: '1 1 220px' }}>
-              <label className="field-label" htmlFor="settings-persona">
-                What best describes your day?
-              </label>
-              <select
-                id="settings-persona"
-                className="select"
-                value={persona}
-                onChange={(e) => setPersona(e.target.value as PersonaCode)}
-              >
+              <label className="field-label" htmlFor="settings-persona">What describes your day?</label>
+              <select id="settings-persona" className="select" value={persona} onChange={(e) => setPersona(e.target.value as PersonaCode)}>
                 <option value="resident">General resident</option>
                 <option value="student_commuter">Student / commuter</option>
                 <option value="outdoor_worker">Outdoor worker</option>
@@ -438,20 +415,12 @@ export function SettingsPage() {
                 <option value="older_adult">Older adult</option>
               </select>
             </div>
-
             <div className="field" style={{ flex: '1 1 220px' }}>
-              <label className="field-label" htmlFor="settings-budget">
-                Budget preference
-              </label>
-              <select
-                id="settings-budget"
-                className="select"
-                value={budget}
-                onChange={(e) => setBudget(e.target.value as BudgetCode)}
-              >
-                <option value="no_cost">No-cost options</option>
+              <label className="field-label" htmlFor="settings-budget">Budget preference</label>
+              <select id="settings-budget" className="select" value={budget} onChange={(e) => setBudget(e.target.value as BudgetCode)}>
+                <option value="no_cost">Free options only</option>
                 <option value="low_cost">Low-cost options</option>
-                <option value="flexible">Flexible</option>
+                <option value="flexible">Any budget</option>
               </select>
             </div>
           </div>
@@ -459,71 +428,56 @@ export function SettingsPage() {
           {aiUsage && (
             <div className="settings-row">
               <div className="settings-row-copy">
-                <strong>Daily grounded explanation quota</strong>
+                <strong>AI explanations quota</strong>
                 <span>
                   {aiUsage.ai_configured
-                    ? `${aiUsage.remaining_today} of ${aiUsage.daily_limit} requests remaining today (resets ${formatIstTimestamp(aiUsage.reset_at_utc)}).`
-                    : 'Runtime LLM explanations are disabled on the server; deterministic explanations have no quota cost.'}
+                    ? `${aiUsage.remaining_today} of ${aiUsage.daily_limit} left today (resets ${formatIstTimestamp(aiUsage.reset_at_utc)}).`
+                    : 'AI explanations disabled; deterministic ones have no limit.'}
                 </span>
               </div>
-              <span className="meta-pill">
-                {aiUsage.used_today}/{aiUsage.daily_limit} used
-              </span>
+              <span className="meta-pill">{aiUsage.used_today}/{aiUsage.daily_limit} used</span>
             </div>
           )}
         </section>
 
-        {/* Group 4: Privacy & Data Controls */}
+        {/* Group 4: Privacy & Data */}
         <section className="settings-group" aria-labelledby="settings-privacy-heading">
           <div className="settings-group-header">
-            <span className="eyebrow">PRIVACY &amp; DATA OWNERSHIP</span>
+            <span className="eyebrow">PRIVACY & DATA</span>
             <h2 id="settings-privacy-heading" style={{ fontSize: 'var(--text-h3)', marginTop: '4px' }}>
-              Export, clear history &amp; account boundaries
+              Export, clear, or delete account
             </h2>
           </div>
 
           <div className="settings-row">
             <div className="settings-row-copy">
               <strong>Export your data (JSON)</strong>
-              <span>
-                Download a portable copy of your {user ? 'account' : 'device-local'} air checks,
-                saved plans, and preferences.
-              </span>
+              <span>Download your {user ? 'account' : 'device'} checks, plans, and preferences.</span>
             </div>
             <button type="button" className="btn btn--secondary btn--sm" onClick={handleExportData}>
-              <Icon name="download" size={14} />
-              <span>Export {user ? 'account' : 'device'} history</span>
+              <Icon name="download" size={14} /> Export
             </button>
           </div>
 
           <div className="settings-row">
             <div className="settings-row-copy">
-              <strong>Delete saved air checks</strong>
-              <span>
-                {user
-                  ? 'Permanently delete all saved air-check snapshots from your account.'
-                  : 'Remove all saved air checks stored in this browser.'}
-              </span>
+              <strong>Delete saved checks</strong>
+              <span>{user ? 'Remove all saved checks from your account.' : 'Remove all saved checks from this browser.'}</span>
             </div>
-            <button
-              type="button"
-              className="btn btn--danger btn--sm"
-              onClick={() => setConfirmClearOpen(true)}
-            >
-              <Icon name="trash" size={14} />
-              <span>{user ? 'Clear cloud checks' : 'Delete device history'}</span>
+            <button type="button" className="btn btn--danger btn--sm" onClick={() => setConfirmClearOpen(true)}>
+              <Icon name="trash" size={14} /> {user ? 'Clear account checks' : 'Clear device checks'}
             </button>
           </div>
 
           <div className="settings-row">
             <div className="settings-row-copy">
-              <strong>Delete your AIRWISE account</strong>
+              <strong>Delete account</strong>
               <span>
                 {user
                   ? liveConfigured
-                    ? 'Permanently erase this account, saved places, profile, preferences, checks, plans, and account history. Your sign-in identity will also be removed.'
-                    : 'Account deletion is unavailable until the AIRWISE API is configured in this build.'
-                  : 'Sign in to request deletion of an account. Guest data remains on this device and can be removed with Delete device history above.'}
+                    ? 'Permanently delete your account, data, and sign-in.'
+                    : 'Account deletion needs a configured backend.'
+                  : 'Sign in to delete an account. Device data cleared above.'}
               </span>
             </div>
             {user ? (
@@ -531,70 +485,41 @@ export function SettingsPage() {
                 type="button"
                 className="btn btn--danger btn--sm"
                 disabled={!liveConfigured || deletingAccount}
-                onClick={() => {
-                  setDeleteAccountError('');
-                  setConfirmDeleteAccountOpen(true);
-                }}
+                onClick={() => { setDeleteAccountError(''); setConfirmDeleteAccountOpen(true); }}
               >
-                <Icon name="trash" size={14} />
-                <span>Delete account</span>
+                <Icon name="trash" size={14} /> Delete account
               </button>
-            ) : <span className="meta-pill">ACCOUNT ONLY</span>}
+            ) : (
+              <span className="meta-pill">REQUIRES ACCOUNT</span>
+            )}
           </div>
 
-          {cloudError && user && (
-            <div className="settings-row" role="alert">
-              <span className="settings-error-message">{cloudError}</span>
-            </div>
-          )}
-          {deleteAccountError && (
-            <div className="settings-row" role="alert">
-              <span className="settings-error-message">{deleteAccountError}</span>
-            </div>
-          )}
-          {deleteAccountSuccess && (
-            <div className="settings-row" role="status">
-              <span className="settings-success-message">{deleteAccountSuccess}</span>
-            </div>
-          )}
+          {cloudError && user && <div className="settings-row" role="alert"><span className="settings-error-message">{cloudError}</span></div>}
+          {deleteAccountError && <div className="settings-row" role="alert"><span className="settings-error-message">{deleteAccountError}</span></div>}
+          {deleteAccountSuccess && <div className="settings-row" role="status"><span className="settings-success-message">{deleteAccountSuccess}</span></div>}
         </section>
       </div>
 
       <ConfirmDialog
         open={confirmClearOpen}
-        title={user ? 'Clear all cloud air checks?' : 'Delete all device history?'}
-        description={
-          user
-            ? 'This removes all saved air-check snapshots under your account.'
-            : 'This clears all saved air checks from this browser.'
-        }
-        confirmLabel="Confirm delete"
+        title={user ? 'Clear all account checks?' : 'Clear all device checks?'}
+        description={user ? 'Removes all saved checks from your account.' : 'Removes all saved checks from this browser.'}
+        confirmLabel="Clear all"
         danger
-        onConfirm={() => {
-          if (user) {
-            void clearCloudAirChecks();
-          } else {
-            clearLocalChecks();
-          }
-          setConfirmClearOpen(false);
-        }}
+        onConfirm={() => { if (user) { void clearCloudAirChecks(); } else { clearLocalChecks(); } setConfirmClearOpen(false); }}
         onCancel={() => setConfirmClearOpen(false)}
       />
       <ConfirmDialog
         open={confirmDeleteAccountOpen}
         title="Permanently delete this account?"
-        description="This action cannot be undone. AIRWISE will remove this account’s stored data and request deletion of its sign-in identity. Device-local guest history is separate."
+        description="Cannot be undone. Removes account data and sign-in. Device data is separate."
         confirmLabel="Delete account permanently"
         danger
         busy={deletingAccount}
         onConfirm={() => void handleDeleteAccount()}
         onCancel={() => setConfirmDeleteAccountOpen(false)}
       >
-        {(deleteAccountError || cloudError) && (
-          <p className="settings-error-message" role="alert">
-            {deleteAccountError || cloudError}
-          </p>
-        )}
+        {(deleteAccountError || cloudError) && <p className="settings-error-message" role="alert">{deleteAccountError || cloudError}</p>}
       </ConfirmDialog>
     </div>
   );

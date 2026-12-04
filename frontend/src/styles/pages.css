@@ -55,6 +55,185 @@
   gap: var(--space-2);
 }
 
+/* ---------- Welcome Onboarding Modal ---------- */
+.welcome-onboarding {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.welcome-onboarding-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--color-scrim);
+  backdrop-filter: blur(4px);
+}
+
+.welcome-onboarding-panel {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+  padding: var(--space-6);
+  overflow: hidden;
+  animation: welcome-onboarding-enter 0.3s var(--ease-standard);
+}
+
+@keyframes welcome-onboarding-enter {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.welcome-onboarding-close {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.welcome-onboarding-close:hover {
+  background: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.welcome-onboarding-progress {
+  height: 3px;
+  background: var(--color-border-subtle);
+  border-radius: var(--radius-pill);
+  margin: -var(--space-6) -var(--space-6) var(--space-6);
+  overflow: hidden;
+}
+
+.welcome-onboarding-progress-bar {
+  height: 100%;
+  background: var(--color-interactive-primary);
+  border-radius: var(--radius-pill);
+  transition: width 0.3s var(--ease-standard);
+}
+
+.welcome-onboarding-content {
+  display: grid;
+  gap: var(--space-5);
+  text-align: center;
+}
+
+.welcome-onboarding-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto;
+  border-radius: var(--radius-md);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-ink);
+}
+
+.welcome-onboarding-title {
+  font-size: var(--text-h2);
+  font-weight: 700;
+  color: var(--color-text-primary);
+  line-height: 1.2;
+  margin: 0;
+}
+
+.welcome-onboarding-description {
+  color: var(--color-text-secondary);
+  font-size: var(--text-body);
+  line-height: 1.6;
+  margin: 0;
+  max-width: 56ch;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.welcome-onboarding-cities {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-3);
+  margin: var(--space-2) 0;
+}
+
+.welcome-onboarding-city-option {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.welcome-onboarding-city-option:hover {
+  background: var(--color-surface-sunken);
+  border-color: var(--color-interactive-primary);
+}
+
+.welcome-onboarding-city-name {
+  display: block;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-size: var(--text-body-sm);
+}
+
+.welcome-onboarding-city-state {
+  display: block;
+  font-size: var(--text-caption);
+  color: var(--color-text-tertiary);
+  margin-top: 2px;
+}
+
+.welcome-onboarding-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.welcome-onboarding-actions .btn--lg {
+  min-height: 52px;
+  padding: 0 var(--space-6);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.welcome-onboarding-signin {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+.welcome-onboarding-signin a {
+  color: var(--color-accent-ink);
+  font-weight: 600;
+}
+
+.welcome-onboarding-privacy {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
 /* ---------- Today / Home Page ---------- */
 .today-hero {
   background: var(--color-surface);
