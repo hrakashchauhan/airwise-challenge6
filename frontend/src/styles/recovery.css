@@ -405,6 +405,7 @@
 @media (max-width: 960px) {
   .main-stage { padding-bottom: calc(var(--mobile-nav-height) + 1.5rem + env(safe-area-inset-bottom)); }
   .mobile-tabbar { padding-inline: .35rem; }
+  .mobile-tabbar { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .mobile-tab[aria-current='page'] { color: var(--color-accent-ink); background: var(--color-accent-subtle); }
   .explore-grid { grid-template-columns: minmax(0, 1fr); }
   .source-coverage-metrics { grid-template-columns: minmax(0, 1fr); }
@@ -420,6 +421,30 @@
 }
 
 @media (max-width: 500px) {
+  /* Keep every control inside the narrowest supported phone viewport. The
+     44px minimum preserves touch accessibility while allowing long labels to
+     wrap instead of widening cards or creating horizontal scroll. */
+  .btn {
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+    padding-inline: .75rem;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
+  .btn--sm { min-height: 44px; }
+  .btn--lg { width: 100%; min-height: 52px; }
+  .text-action { min-height: 44px; }
+  .today-hero-actions { width: 100%; align-items: stretch !important; }
+  .today-hero-actions .btn { flex: 1 1 9rem; }
+  .status-banner-actions { width: 100%; flex-wrap: wrap; }
+  .status-banner-actions .btn { flex: 1 1 8rem; }
+  .dialog-actions { flex-wrap: wrap; }
+  .dialog-actions .btn { flex: 1 1 8rem; }
+  .action-buttons .btn { flex: 1 1 8rem; }
+  .auth-sheet .btn { width: 100%; }
+  .settings-row > .btn { flex: 1 1 100%; }
   .site-header-inner { padding-inline: .75rem; gap: .5rem; }
   .header-controls { gap: .25rem; }
   .location-switcher-pill { max-width: clamp(5.5rem, 32vw, 8rem); }

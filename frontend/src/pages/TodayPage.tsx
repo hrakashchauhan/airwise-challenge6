@@ -247,7 +247,7 @@ export function TodayPage() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div className="today-hero-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <ProvenanceBadge summary={leadSummary} />
             {!welcomeVisible && (
               <button
