@@ -6,6 +6,8 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.annotation.NonNull;
+import androidx.webkit.WebViewAssetLoader;
 
 public final class MainActivity extends Activity {
   private WebView webView;
@@ -19,10 +21,17 @@ public final class MainActivity extends Activity {
     settings.setAllowFileAccess(true);
     settings.setAllowContentAccess(true);
     settings.setBuiltInZoomControls(false);
-    webView.setWebViewClient(new WebViewClient());
+    WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+        .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+        .build();
+    webView.setWebViewClient(new WebViewClient() {
+      @Override public android.webkit.WebResourceResponse shouldInterceptRequest(@NonNull WebView view, @NonNull String url) {
+        return assetLoader.shouldInterceptRequest(android.net.Uri.parse(url));
+      }
+    });
     webView.setWebChromeClient(new WebChromeClient());
     setContentView(webView);
-    webView.loadUrl("file:///android_asset/index.html");
+    webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
   }
   @Override public void onBackPressed() {
     if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed();

@@ -2,6 +2,8 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
+  // Android packages the build in a file:// WebView; use relative asset URLs there.
+  base: process.env.VITE_ANDROID_BUILD === 'true' ? './' : '/',
   plugins: [react()],
   optimizeDeps: {
     // MapLibre's separately bundled worker must stay outside the dependency
