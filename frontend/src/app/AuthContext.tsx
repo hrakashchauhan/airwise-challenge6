@@ -412,6 +412,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [clearCloudState, hydrateForUserOnce, clerkConfigured]);
 
+  // Clerk's hosted runtime can be unavailable or suspended inside an Android
+  // WebView (for example while the device is offline). Keep the app usable as
+  // a guest instead of leaving Settings and auth routes in an infinite
+  // loading state. A later Clerk bridge event still promotes the session.
+  useEffect(() => {
+    if (!clerkConfigured) return;
+    const loadingFallback = window.setTimeout(() => setAuthLoading(false), 8_000);
+    return () => window.clearTimeout(loadingFallback);
+  }, [clerkConfigured]);
+
   const switchReportWindow = useCallback(
     async (windowKind: 'weekly' | 'monthly') => {
       setReportWindow(windowKind);

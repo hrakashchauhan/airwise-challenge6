@@ -312,10 +312,10 @@ describe('AIRWISE Phase 1 redesigned guest, exploration, planning & provenance j
     await userEvent.click(mobileNav.getByRole('link', { name: 'My Plan' }));
     expect(await screen.findByRole('heading', { name: /Your daily plan for Delhi/i })).toBeInTheDocument();
 
-    // Settings guest mode & unconfigured auth disclosure
+    // Settings guest mode & configured-auth disclosure
     await userEvent.click(screen.getByRole('link', { name: /Account and settings/i }));
     expect(await screen.findByText('Guest on this device')).toBeInTheDocument();
-    expect(screen.getByText(/Account sync not configured/i)).toBeInTheDocument();
+    expect(screen.getByText(/Account sync is available when you sign in/i)).toBeInTheDocument();
   });
 
   it('renders live API forecast summary, accessible chart/table toggle, and grounded explainer (DATA-02, A11Y-03)', async () => {
