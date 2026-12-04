@@ -315,7 +315,7 @@ export function SettingsPage() {
             <div className="settings-row">
               <div className="settings-row-copy">
                 <strong>Guest mode</strong>
-                <span>Account sync not configured for this session. Sign in to sync across devices.</span>
+                <span>Account sync is available when you sign in. Your guest data stays on this device.</span>
               </div>
               <span className="meta-pill">DEVICE ONLY</span>
             </div>
