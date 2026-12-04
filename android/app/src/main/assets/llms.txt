@@ -1,0 +1,21 @@
+# AIRWISE
+
+> AIRWISE provides source-attributed air-quality context and practical daily planning for Indian cities. It distinguishes ground-station observations, regional model forecasts, weather context, and satellite fire context; it does not claim to measure personal or indoor exposure.
+
+## Public application routes
+
+- [Today](https://airwise-web.onrender.com/): current location context and source provenance.
+- [Explore](https://airwise-web.onrender.com/explore): place search, station readings, and map context.
+- [Daily plan](https://airwise-web.onrender.com/plan): persona, routine, budget, and indoor-context guidance.
+- [Trends and history](https://airwise-web.onrender.com/trends): forecast history with an accessible table alternative.
+- [Learning](https://airwise-web.onrender.com/learning): curated explanations of air-quality evidence.
+
+## Data and API
+
+- [API health](https://airwise-api-ixcr.onrender.com/api/v1/health)
+- [API OpenAPI documentation](https://airwise-api-ixcr.onrender.com/docs)
+- [Source status](https://airwise-api-ixcr.onrender.com/api/v1/source-status)
+
+## Sitemap
+
+See the [full sitemap](https://airwise-web.onrender.com/sitemap.xml).

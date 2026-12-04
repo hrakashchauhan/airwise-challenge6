@@ -6,7 +6,6 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $frontend = Join-Path $repoRoot 'frontend'
 $androidAssets = Join-Path $repoRoot 'android/app/src/main/assets'
-$androidAssetFiles = Join-Path $androidAssets 'assets'
 
 # Vite reads process environment values with higher precedence than .env. This
 # prevents a local localhost URL from ever being packaged into the phone build.
@@ -21,11 +20,14 @@ try {
   Pop-Location
 }
 
-New-Item -ItemType Directory -Force -Path $androidAssetFiles | Out-Null
+# MainActivity's WebViewAssetLoader maps /assets/foo to the Android asset root
+# (not to an assets/assets subdirectory), so keep Vite's emitted files beside
+# index.html. The old nested directory is left untouched for backwards
+# compatibility with previously generated artifacts.
 Copy-Item (Join-Path $frontend 'dist/index.html') $androidAssets -Force
-Copy-Item (Join-Path $frontend 'dist/assets/*') $androidAssetFiles -Force
+Copy-Item (Join-Path $frontend 'dist/assets/*') $androidAssets -Force
 
-$entry = Get-ChildItem $androidAssetFiles -Filter 'index-*.js' |
+$entry = Get-ChildItem $androidAssets -Filter 'index-*.js' |
   Sort-Object LastWriteTime -Descending |
   Select-Object -First 1
 if (-not $entry) { throw 'No Vite entry bundle was produced.' }
