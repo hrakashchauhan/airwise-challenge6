@@ -342,6 +342,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     let mounted = true;
     let authEventSeen = false;
+    // Keep a hard upper bound independent of the SDK promise. Some Android
+    // WebViews suspend promise callbacks while a network request is pending;
+    // the UI must still return to usable guest mode in that case.
+    const loadingFallback = window.setTimeout(() => {
+      if (mounted) setAuthLoading(false);
+    }, 8_000);
     // A suspended mobile WebView or a captive network can leave the
     // Supabase session probe pending indefinitely. Do not let that strand the
     // whole settings surface in “Checking session…” forever; the auth event
@@ -401,6 +407,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       mounted = false;
+      window.clearTimeout(loadingFallback);
       subscription.unsubscribe();
     };
   }, [clearCloudState, hydrateForUserOnce, clerkConfigured]);
