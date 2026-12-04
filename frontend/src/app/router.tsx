@@ -120,6 +120,13 @@ export function RouterProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.title = ROUTE_TITLES[loc.route] || 'AIRWISE';
+    const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (canonical) {
+      const publicPath = ['auth-login', 'auth-signup', 'auth-forgot', 'auth-reset', 'auth-callback'].includes(loc.route)
+        ? '/'
+        : loc.pathname === '/' ? '/' : loc.pathname;
+      canonical.href = `https://airwise-web.onrender.com${publicPath}`;
+    }
   }, [loc.route]);
 
   const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
