@@ -342,8 +342,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     let mounted = true;
     let authEventSeen = false;
-    client.auth
-      .getSession()
+    // A suspended mobile WebView or a captive network can leave the
+    // Supabase session probe pending indefinitely. Do not let that strand the
+    // whole settings surface in “Checking session…” forever; the auth event
+    // listener below can still promote a session if one arrives later.
+    Promise.race([
+      client.auth.getSession(),
+      new Promise<{ data: { session: null } }>((resolve) => {
+        window.setTimeout(() => resolve({ data: { session: null } }), 8_000);
+      }),
+    ])
       .then(({ data }) => {
         if (!mounted || authEventSeen) return;
         const nextUser = data.session?.user ?? null;
