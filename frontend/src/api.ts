@@ -42,7 +42,10 @@ export function isLiveConfigured(): boolean {
 }
 
 export const API_TIMEOUTS_MS = {
-  defaultGet: 30_000,
+  // Render can take a few seconds to wake a sleeping instance. Keep the
+  // mobile client patient long enough for a real request to complete while
+  // still bounding a genuinely unreachable upstream.
+  defaultGet: 45_000,
   assistant: 35_000,
   authenticatedWrite: 25_000,
 } as const;

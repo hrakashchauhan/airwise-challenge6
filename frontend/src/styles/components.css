@@ -1343,16 +1343,16 @@
   }
 
   .main-stage {
-    padding: var(--space-4) var(--space-4) calc(var(--mobile-nav-height) + var(--space-10));
+    padding: var(--space-4) var(--space-4) calc(var(--mobile-nav-height) + var(--space-10) + env(safe-area-inset-bottom));
   }
 
   .site-footer {
-    padding: var(--space-5) var(--space-4) calc(var(--mobile-nav-height) + var(--space-6));
+    padding: var(--space-5) var(--space-4) calc(var(--mobile-nav-height) + var(--space-6) + env(safe-area-inset-bottom));
   }
 
   .mobile-tabbar {
     position: fixed;
-    inset: auto 0 0 0;
+    inset: auto 0 env(safe-area-inset-bottom) 0;
     z-index: 45;
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));

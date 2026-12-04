@@ -403,7 +403,7 @@
 }
 
 @media (max-width: 960px) {
-  .main-stage { padding-bottom: calc(var(--mobile-nav-height) + 1.5rem); }
+  .main-stage { padding-bottom: calc(var(--mobile-nav-height) + 1.5rem + env(safe-area-inset-bottom)); }
   .mobile-tabbar { padding-inline: .35rem; }
   .mobile-tab[aria-current='page'] { color: var(--color-accent-ink); background: var(--color-accent-subtle); }
   .explore-grid { grid-template-columns: minmax(0, 1fr); }

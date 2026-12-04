@@ -1,1 +1,13 @@
-<resources><style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:colorAccent">#0A7A72</item><item name="android:navigationBarColor">#F7F8F6</item><item name="android:statusBarColor">#F7F8F6</item><item name="android:windowLightStatusBar">true</item></style></resources>
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#0A7A72</item>
+        <item name="android:navigationBarColor">#F7F8F6</item>
+        <item name="android:statusBarColor">#F7F8F6</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <!-- Android 15 forces edge-to-edge for targetSdk 35 unless opted out.
+             The web app already owns its own safe-area spacing, so keep the
+             system bars outside the WebView viewport. -->
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>
