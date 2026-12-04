@@ -10,6 +10,7 @@ AIRWISE is an India-first CleanTech decision assistant that turns source-attribu
 | Deployed API | [API v1](https://airwise-api-ixcr.onrender.com/api/v1) · [Health](https://airwise-api-ixcr.onrender.com/api/v1/health) · [OpenAPI docs](https://airwise-api-ixcr.onrender.com/docs) |
 | Demo video | [AIRWISE prototype walkthrough](https://drive.google.com/file/d/1fnIb0UZzoNXAwLUn-fJLViGr600Nk9FI/view?usp=sharing) |
 | Source repository | [github.com/hrakashchauhan/airwise-challenge6](https://github.com/hrakashchauhan/airwise-challenge6) |
+| Android app | **[Download AIRWISE universal APK](https://github.com/hrakashchauhan/airwise-challenge6/raw/main/downloads/AIRWISE-Android-universal-v1.0.0.apk)** · [installation and compatibility guide](DOWNLOAD.md) |
 | Evidence ledger | [docs/EVALUATION_EVIDENCE.md](docs/EVALUATION_EVIDENCE.md) |
 
 **Judge route (guest-first):** open Today without signing in, use the preset Delhi city (or choose another covered Indian city), inspect the station/model source and time, then open Daily Plan and choose a persona, routine and budget. Explore shows station locations and readings separately; Trends has an accessible table alternative. If providers are cold, unavailable or have no coverage, AIRWISE shows an explicit status and general preparedness instead of fabricated readings.
