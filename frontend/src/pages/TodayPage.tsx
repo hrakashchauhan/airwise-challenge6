@@ -368,7 +368,7 @@ export function TodayPage() {
             </span>
             <span className="tabular">
               {stationLead
-                ? `${stationValidTime ? `Observed ${formatIstTimestamp(stationValidTime)} · ${formatRelativeAge(stationValidTime)}` : 'Time not reported'} · {stationLead.freshness}`
+                ? `${stationValidTime ? `Observed ${formatIstTimestamp(stationValidTime)} · ${formatRelativeAge(stationValidTime)}` : 'Time not reported'} · ${stationLead.freshness}`
                 : summary.valid_time
                   ? `Valid ${formatIstTimestamp(summary.valid_time)}`
                   : `Retrieved ${formatIstTimestamp(summary.retrieved_at)} · ${freshnessLabel}`}
